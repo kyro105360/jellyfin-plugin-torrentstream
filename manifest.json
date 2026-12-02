@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.13.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.13.1/TorrentStream-0.1.13.1.zip",
+        "checksum": "dbaef347abdbee8f6b80beac01d7ffdc",
+        "timestamp": "2026-12-02T02:45:39Z",
+        "changelog": "Experimental Jellyfin 12.4 build with dashboard configuration. Save settings and restart Jellyfin."
+      },
+      {
         "version": "0.1.9.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.9.1/TorrentStream-0.1.9.1.zip",
