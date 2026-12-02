@@ -1,0 +1,51 @@
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.SeerrStream;
+
+internal interface IMovieLookup { Guid? Find(Guid userId, int tmdbId); }
+
+internal sealed class SeerrResultFilter(IMovieLookup lookup, ILogger<SeerrResultFilter> log) : IAsyncResultFilter
+{
+    public async Task OnResultExecutionAsync(ResultExecutingContext context, ResultExecutionDelegate next)
+    {
+        // Moonbase returns FileContentResult after its own authentication and parental checks.
+        // No middleware buffering, duplicate routes, credentials or mutation of Seerr itself.
+        try
+        {
+            var http = context.HttpContext;
+            if (context.ActionDescriptor is ControllerActionDescriptor action
+                && action.ControllerName == "SeerrProxy" && action.ActionName == "ProxyGet"
+                && string.Equals(http.Request.Method, "GET", StringComparison.OrdinalIgnoreCase)
+                && http.Response.StatusCode == 200
+                && http.User.Identity?.IsAuthenticated == true
+                && Guid.TryParse(http.User.FindFirst("Jellyfin-UserId")?.Value, out var userId) && userId != Guid.Empty
+                && ResponsePolicy.TryMoviePath(context.RouteData.Values["path"]?.ToString(), out var tmdbId)
+                && context.Result is FileContentResult file
+                && file.ContentType.Contains("json", StringComparison.OrdinalIgnoreCase)
+                && !http.RequestAborted.IsCancellationRequested)
+            {
+                var bytes = ResponsePolicy.Enrich(file.FileContents, tmdbId, () => lookup.Find(userId, tmdbId));
+                if (bytes is not null)
+                {
+                    file.FileContents = bytes;
+                    // Original payload validators must not survive a rewrite.
+                    file.EntityTag = null;
+                    file.LastModified = null;
+                    http.Response.Headers.Remove("ETag");
+                    http.Response.Headers.Remove("Last-Modified");
+                    http.Response.ContentLength = null;
+                    http.Response.Headers["Cache-Control"] = "private, no-store";
+                    log.LogDebug("SeerrStream supplied a library ID for TMDB {TmdbId}", tmdbId);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "SeerrStream lookup failed; leaving Moonbase response unchanged");
+        }
+        await next();
+    }
+}

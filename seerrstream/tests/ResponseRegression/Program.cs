@@ -1,0 +1,98 @@
+using System.Security.Claims;
+using System.Text;
+using System.Text.Json.Nodes;
+using Jellyfin.Plugin.SeerrStream;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Logging.Abstractions;
+
+var item = Guid.NewGuid();
+var user = Guid.NewGuid();
+byte[] Body(string info) => Encoding.UTF8.GetBytes("{\"id\":123,\"title\":\"Test\",\"mediaInfo\":" + info + "}");
+void Check(bool condition, string message)
+{
+    if (!condition) throw new Exception(message);
+}
+
+var processing = Body("""{"status":3,"status4k":1,"jellyfinMediaId":null,"requests":[{"id":2,"status":2}]}""");
+var result = ResponsePolicy.Enrich(processing, 123, () => item);
+Check(result != null, "Processing movie not enriched");
+var expected = JsonNode.Parse(processing)!;
+expected["mediaInfo"]!["jellyfinMediaId"] = item.ToString("N");
+Check(JsonNode.DeepEquals(expected, JsonNode.Parse(result!)), "Changed fields other than ID");
+
+foreach (var info in new[] {
+    "null", "{}", """{"status":1}""", """{"status":2}""", """{"status":4}""",
+    """{"status":5}""", """{"status":6}""", """{"status":3,"jellyfinMediaId":"existing"}""",
+    """{"status":3,"jellyfinMediaId4k":"existing"}""", """{"status":3,"jellyfinMediaId":42}"""
+})
+    Check(ResponsePolicy.Enrich(Body(info), 123, () => throw new Exception("unexpected lookup")) is null, "Modified unrelated state");
+Check(ResponsePolicy.Enrich(processing, 124, () => throw new Exception("wrong title")) is null, "Wrong TMDB ID");
+Check(ResponsePolicy.Enrich(processing, 123, () => null) is null, "No match must pass through");
+Check(ResponsePolicy.Enrich(processing, 123, () => Guid.Empty) is null, "Empty GUID");
+Check(ResponsePolicy.Enrich(new byte[ResponsePolicy.MaximumBodyBytes + 1], 123, () => item) is null, "Oversized response");
+var fourK = ResponsePolicy.Enrich(Body("""{"status":1,"status4k":3,"jellyfinMediaId":""}"""), 123, () => item);
+Check(JsonNode.Parse(fourK!)!["mediaInfo"]!["jellyfinMediaId4k"]!.GetValue<string>() == item.ToString("N"), "4K ID");
+Check(JsonNode.Parse(fourK!)!["mediaInfo"]!["jellyfinMediaId"] is null, "Empty HD masks 4K");
+Check(ResponsePolicy.TryMoviePath("movie/123", out var tmdb) && tmdb == 123, "Movie route");
+foreach (var path in new[] { "tv/123", "movie/123/related", "movie/-1", "movie/0", "discover/movie", "movie/123?x=1" })
+    Check(!ResponsePolicy.TryMoviePath(path, out _), "Accepted wrong route");
+
+async Task RunFilter(byte[] original, bool authenticated = true, int status = 200, string path = "movie/123",
+    string method = "GET", string controller = "SeerrProxy", string action = "ProxyGet", string contentType = "application/json", bool fails = false, bool match = true, bool enrich = false)
+{
+    var http = new DefaultHttpContext();
+    http.Request.Method = method;
+    http.Response.StatusCode = status;
+    http.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("Jellyfin-UserId", user.ToString())], authenticated ? "test" : null));
+    var descriptor = new ControllerActionDescriptor { ControllerName = controller, ActionName = action };
+    var routes = new RouteData();
+    routes.Values["path"] = path;
+    var ctx = new ActionContext(http, routes, descriptor, new ModelStateDictionary());
+    var file = new FileContentResult(original, contentType);
+    var filters = new List<IFilterMetadata>();
+    var executing = new ResultExecutingContext(ctx, filters, file, new object());
+    var calls = 0;
+    var fake = new FakeLookup((u, t) =>
+    {
+        Check(u == user && t == 123, "Incorrect user/title lookup");
+        calls++;
+        if (fails) throw new IOException("mock failure");
+        return match ? item : null;
+    });
+    var filter = new SeerrResultFilter(fake, NullLogger<SeerrResultFilter>.Instance);
+    var nextCalls = 0;
+    await filter.OnResultExecutionAsync(executing, () =>
+    {
+        nextCalls++;
+        return Task.FromResult(new ResultExecutedContext(ctx, filters, file, new object()));
+    });
+    Check(nextCalls == 1, "Result pipeline not executed exactly once");
+    if (enrich)
+    {
+        Check(calls == 1 && !original.SequenceEqual(file.FileContents), "Expected response enrichment");
+        Check(http.Response.Headers.CacheControl.ToString() == "private, no-store", "Missing private cache control");
+    }
+    else Check(ReferenceEquals(original, file.FileContents), "Response not preserved");
+}
+await RunFilter(processing, enrich: true);
+await RunFilter(processing, authenticated: false);
+await RunFilter(processing, status: 403);
+await RunFilter(processing, path: "tv/123");
+await RunFilter(processing, method: "POST");
+await RunFilter(processing, controller: "Other");
+await RunFilter(processing, action: "ProxyPost");
+await RunFilter(processing, contentType: "text/html");
+await RunFilter(processing, fails: true);
+await RunFilter(processing, match: false);
+await RunFilter(Encoding.UTF8.GetBytes("{not json"));
+Console.WriteLine("SeerrStream response regression tests passed.");
+
+sealed class FakeLookup(Func<Guid, int, Guid?> find) : IMovieLookup
+{
+    public Guid? Find(Guid userId, int tmdbId) => find(userId, tmdbId);
+}
