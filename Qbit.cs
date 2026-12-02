@@ -8,7 +8,6 @@ public sealed class Qbit : IDisposable
 {
     private readonly HttpClient _http;
     private readonly SemaphoreSlim _login = new(1,1);
-    private long _authRetryAfter;
     private int _sessionGeneration;
     private string _base = "";
     private string _username = "";
@@ -76,27 +75,17 @@ public sealed class Qbit : IDisposable
         await _login.WaitAsync(ct);
         try {
             if (Volatile.Read(ref _sessionGeneration) != observedGeneration) return;
-            if (DateTime.UtcNow.Ticks < Interlocked.Read(ref _authRetryAfter))
-                throw new InvalidOperationException("qBittorrent authentication is temporarily paused after a failed login");
             using var body = new FormUrlEncodedContent(new Dictionary<string,string> { ["username"] = _username, ["password"] = _password });
             using var result = await _http.PostAsync(_base + "/api/v2/auth/login", body, ct);
             if (result.StatusCode == HttpStatusCode.Forbidden)
                 throw new HttpRequestException("qBittorrent rejected login (403); check Web UI security settings and IP bans", null, result.StatusCode);
             result.EnsureSuccessStatusCode();
             if ((await result.Content.ReadAsStringAsync(ct)).Trim() != "Ok.") throw new InvalidOperationException("qBittorrent authentication failed; check credentials");
-            Interlocked.Exchange(ref _authRetryAfter, 0);
             Interlocked.Increment(ref _sessionGeneration);
-        } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-            throw;
-        } catch {
-            Interlocked.Exchange(ref _authRetryAfter, DateTime.UtcNow.AddMinutes(1).Ticks);
-            throw;
         } finally { _login.Release(); }
     }
     private async Task<JsonElement> Get(string endpoint, string query, CancellationToken ct) {
         var uri = _base + "/api/v2/" + endpoint + query;
-        if (DateTime.UtcNow.Ticks < Interlocked.Read(ref _authRetryAfter))
-            throw new InvalidOperationException("qBittorrent authentication is temporarily paused after a failed login");
         int generation = Volatile.Read(ref _sessionGeneration);
         using var first = await _http.GetAsync(uri, ct);
         if (first.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized) {
