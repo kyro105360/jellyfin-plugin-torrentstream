@@ -1,1 +1,20 @@
-[]
+[
+  {
+    "guid": "c9310b2a-7d94-4e0b-9ab4-86f49e283c11",
+    "name": "SeerrStream",
+    "description": "Resolve indexed movies in Moonbase Seerr detail responses.",
+    "overview": "Supply missing Jellyfin IDs without changing Seerr status.",
+    "owner": "kyro105360",
+    "category": "General",
+    "versions": [
+      {
+        "version": "0.1.2.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/seerrstream-v0.1.2.1/SeerrStream-0.1.2.1.zip",
+        "checksum": "52529be0bf792e6c80a93c3ef5f16d48",
+        "timestamp": "2026-12-02T04:18:07Z",
+        "changelog": "Movie-detail response enrichment for processing titles; no client changes."
+      }
+    ]
+  }
+]
