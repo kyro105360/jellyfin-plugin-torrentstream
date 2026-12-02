@@ -8,6 +8,7 @@ public sealed class Qbit : IDisposable
 {
     private readonly HttpClient _http;
     private readonly SemaphoreSlim _login = new(1,1);
+    private int _sessionGeneration;
     private string _base = "";
     private string _username = "";
     private string _password = "";
@@ -70,20 +71,25 @@ public sealed class Qbit : IDisposable
         if (!File.Exists(path)) throw new FileNotFoundException("Torrent file missing", path);
         return path;
     }
-    private async Task Authenticate(CancellationToken ct) {
+    private async Task Authenticate(int observedGeneration, CancellationToken ct) {
         await _login.WaitAsync(ct);
         try {
+            if (Volatile.Read(ref _sessionGeneration) != observedGeneration) return;
             using var body = new FormUrlEncodedContent(new Dictionary<string,string> { ["username"] = _username, ["password"] = _password });
             using var result = await _http.PostAsync(_base + "/api/v2/auth/login", body, ct);
+            if (result.StatusCode == HttpStatusCode.Forbidden)
+                throw new HttpRequestException("qBittorrent rejected login (403); check Web UI security settings and IP bans", null, result.StatusCode);
             result.EnsureSuccessStatusCode();
-            if ((await result.Content.ReadAsStringAsync(ct)).Trim() != "Ok.") throw new InvalidOperationException("qBittorrent authentication failed");
+            if ((await result.Content.ReadAsStringAsync(ct)).Trim() != "Ok.") throw new InvalidOperationException("qBittorrent authentication failed; check credentials");
+            Interlocked.Increment(ref _sessionGeneration);
         } finally { _login.Release(); }
     }
     private async Task<JsonElement> Get(string endpoint, string query, CancellationToken ct) {
         var uri = _base + "/api/v2/" + endpoint + query;
+        int generation = Volatile.Read(ref _sessionGeneration);
         using var first = await _http.GetAsync(uri, ct);
         if (first.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized) {
-            await Authenticate(ct);
+            await Authenticate(generation, ct);
             using var retry = await _http.GetAsync(uri, ct); retry.EnsureSuccessStatusCode();
             using var doc = JsonDocument.Parse(await retry.Content.ReadAsByteArrayAsync(ct)); return doc.RootElement.Clone();
         }
@@ -98,7 +104,7 @@ public sealed class Qbit : IDisposable
         if(single && Path.IsPathFullyQualified(Str(info,"content_path"))) yield return MapPath(Str(info,"content_path"));
     }
     public async Task<int[]> States(string hash, CancellationToken ct) => (await Get("torrents/pieceStates", "?hash="+hash,ct)).EnumerateArray().Select(x=>x.GetInt32()).ToArray();
-    public async Task<TorrentFile> Resolve(string path, CancellationToken ct) {
+    public async Task<TorrentFile?> Resolve(string path, CancellationToken ct) {
         path = SafePath(path);
         var matches = new List<(JsonElement Info,JsonElement File)>();
         foreach(var info in (await Get("torrents/info","",ct)).EnumerateArray()) {
@@ -108,6 +114,7 @@ public sealed class Qbit : IDisposable
             var files = await Get("torrents/files","?hash="+hash,ct);
             foreach(var f in files.EnumerateArray()) if(Candidates(info,f,files.GetArrayLength()==1).Contains(path,PathComparer)) matches.Add((info,f));
         }
+        if(matches.Count==0) return null;
         if(matches.Count!=1) throw new InvalidOperationException("No unique torrent matches download path");
         return await Describe(matches[0].Info,matches[0].File,path,ct);
     }

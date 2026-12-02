@@ -43,6 +43,10 @@ Settings take effect after restarting Jellyfin. Credentials are stored in Jellyf
 
 Run `bash build.sh` on a Docker host, or use GitHub Actions. The project targets .NET 10 and Jellyfin 12.4.0 dependencies. GitHub Actions builds and publishes versioned release ZIPs and updates the manifest.
 
+## qBittorrent authentication troubleshooting
+
+A 403 from the login endpoint can indicate an IP ban after failed credentials or Web UI security validation. Verify the URL, saved credentials and qBittorrent logs; allow the configured ban to expire if necessary. Keep host-header and CSRF protection enabled and configure the expected hostname if needed. The plugin does not impose a login retry cooldown; qBittorrent's own authentication limits still apply. Do not attempt incomplete playback while the API is unavailable.
+
 ## Rollback
 
 Disable TorrentStream in its settings and restart Jellyfin, or uninstall the plugin and restart. Restore the old wrapper/streamer if needed.
@@ -50,6 +54,6 @@ Disable TorrentStream in its settings and restart Jellyfin, or uninstall the plu
 ## Design and limitations
 
 - Uses a version-sensitive IMediaSourceManager decorator. It may conflict with other plugins or fail to intercept some playback paths. The settings UI is not proof of playback interception.
-- Loopback HTTP supports GET, HEAD, single ranges, piece-state checks, bounded concurrency and normal final EOF. Unaligned multi-file ranges conservatively wait for potentially overlapping pieces. Missing or ambiguous torrent matches within configured directories fail closed; symlinked media is refused.
+- Loopback HTTP supports GET, HEAD, single ranges, piece-state checks, bounded concurrency and normal final EOF. Unaligned multi-file ranges conservatively wait for potentially overlapping pieces. Unmatched files retain ordinary playback. If torrent status cannot be verified (including authentication or API failures), media-source resolution falls back to the original Jellyfin source and logs a warning. This keeps ordinary playback available but does not provide safe piece-aware playback for unverified incomplete files. Known incomplete torrents still use the piece-aware bridge, which refuses ambiguous or symlinked media.
 - Assumes torrent files are not simultaneously modified by other writers, moved, or rechecked. No .!qB support, automatic library discovery/import transition, automatic sequential downloading or guarantee of metadata probing or all clients' timeouts.
 - Builds and actual server playback must be validated. This is experimental software, not a production reliability guarantee.
