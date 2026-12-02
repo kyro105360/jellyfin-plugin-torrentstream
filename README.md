@@ -20,7 +20,7 @@ All installation-specific settings are saved through the plugin's dashboard page
 | Enable torrent streaming | Off | Opt in after configuring the plugin. |
 | qBittorrent Web UI URL | Empty | HTTP(S) address reachable by the Jellyfin server. |
 | Username / password | Empty | qBittorrent credentials; blank only if authentication is not required. |
-| Allowed download directories | Empty | One absolute Jellyfin-side directory per line. Use narrow download-specific roots. |
+| Allowed download directories | Empty | Separate absolute Jellyfin-side directories with semicolons (e.g. `/downloads/movies; /downloads/tv`). Legacy newline-separated settings are also supported. Use narrow download-specific roots. |
 | qBittorrent / Jellyfin path prefixes | Empty | Optional single mapping for shared files mounted at different absolute paths. Both must be set together. Both paths must use the Jellyfin host OS's path syntax. |
 | Internal loopback port | 8766 | No external port publication. |
 | Missing-piece wait | 120 seconds | Range 5–600 seconds. |
