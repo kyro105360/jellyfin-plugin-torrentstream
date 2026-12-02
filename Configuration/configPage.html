@@ -26,6 +26,11 @@
         <div class="fieldDescription">Saved in Jellyfin's plugin configuration; protect server configuration backups.</div>
       </div>
       <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="QbitApiKey">qBittorrent API key (optional)</label>
+        <input id="QbitApiKey" is="emby-input" type="password" autocomplete="new-password" placeholder="">
+        <div class="fieldDescription">Requires qBittorrent 5.2+. When set, uses the API key instead of username/password. Generate or copy the key in qBittorrent Web UI settings. Keep it private.</div>
+      </div>
+      <div class="inputContainer">
         <label class="inputLabel inputLabelUnfocused" for="DownloadDirectories">Allowed download directories</label>
         <input id="DownloadDirectories" is="emby-input" type="text" placeholder="/downloads/movies; /downloads/tv">
         <div class="fieldDescription">Separate absolute directories with semicolons (;). Use paths visible to Jellyfin. Only these directories are intercepted.</div>
@@ -64,7 +69,7 @@
       var page = document.querySelector('#TorrentStreamConfigPage');
       var form = page.querySelector('#TorrentStreamConfigForm');
       var pluginId = '5dcae3fc-a348-4d02-815d-303912fdb1a6';
-      var defaults = { QbitUrl: '', QbitUsername: '', QbitPassword: '', DownloadDirectories: '', QbitPathPrefix: '', JellyfinPathPrefix: '', StreamPort: 8766, PieceWaitSeconds: 120, ApiTimeoutSeconds: 10 };
+      var defaults = { QbitUrl: '', QbitUsername: '', QbitPassword: '', QbitApiKey: '', DownloadDirectories: '', QbitPathPrefix: '', JellyfinPathPrefix: '', StreamPort: 8766, PieceWaitSeconds: 120, ApiTimeoutSeconds: 10 };
       var status = page.querySelector('#TorrentStreamStatus');
       var save = form.querySelector('button[type=submit]');
       var loaded = false;
@@ -103,6 +108,7 @@
             config[key] = typeof defaults[key] === 'number' ? Number(field(key).value) : field(key).value;
           });
           config.QbitUrl = url;
+          config.QbitApiKey = field('QbitApiKey').value.trim();
           config.DownloadDirectories = normalizeDirectories(field('DownloadDirectories').value);
           var result = await ApiClient.updatePluginConfiguration(pluginId, config);
           Dashboard.processPluginConfigurationUpdateResult(result);
