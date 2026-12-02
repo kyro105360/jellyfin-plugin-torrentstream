@@ -7,6 +7,8 @@ on:
       - 'manifest.json'
       - 'autoscan/**'
       - '.github/workflows/autoscan.yml'
+      - 'seerrstream/**'
+      - '.github/workflows/seerrstream.yml'
   pull_request:
   workflow_dispatch:
 
