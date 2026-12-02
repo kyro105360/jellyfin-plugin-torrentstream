@@ -1,0 +1,138 @@
+name: Build SeerrStream
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'seerrstream/**'
+      - '!seerrstream/manifest.json'
+      - '.github/workflows/seerrstream.yml'
+  pull_request:
+    paths:
+      - 'seerrstream/**'
+      - '.github/workflows/seerrstream.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Set version
+        id: version
+        run: echo "version=0.1.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - name: Build SeerrStream
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          dotnet build seerrstream/Jellyfin.Plugin.SeerrStream.csproj -c Release -o build-seerrstream \
+            -p:Version="$VERSION" -p:AssemblyVersion="$VERSION" -p:FileVersion="$VERSION"
+      - name: Test SeerrStream response
+        run: dotnet run --project seerrstream/tests/ResponseRegression/ResponseRegression.csproj -c Release
+      - name: Package SeerrStream
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist-seerrstream
+          zip -j "dist-seerrstream/SeerrStream-${VERSION}.zip" build-seerrstream/Jellyfin.Plugin.SeerrStream.dll
+          unzip -t "dist-seerrstream/SeerrStream-${VERSION}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-SeerrStream
+          path: dist-seerrstream/*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: seerrstream-release-main
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: Jellyfin-SeerrStream
+          path: dist-seerrstream
+      - name: Publish SeerrStream release
+        run: |
+          set -euo pipefail
+          asset="SeerrStream-${VERSION}.zip"
+          tag="seerrstream-v${VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            mkdir -p existing
+            gh release download "$tag" --pattern "$asset" --dir existing
+            cmp "dist-seerrstream/$asset" "existing/$asset"
+          else
+            gh release create "$tag" "dist-seerrstream/$asset" \
+              --target "$GITHUB_SHA" --title "SeerrStream $VERSION" \
+              --notes "Experimental standalone Jellyfin 12.4 plugin. Live integration requires testing." \
+              --prerelease --latest=false
+          fi
+      - name: Publish SeerrStream manifest
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          version = os.environ['VERSION']
+          repo = os.environ['GITHUB_REPOSITORY']
+          asset = f'SeerrStream-{version}.zip'
+          path = Path('seerrstream/manifest.json')
+          catalog = json.loads(path.read_text())
+          guid = 'c9310b2a-7d94-4e0b-9ab4-86f49e283c11'
+          plugin = next((p for p in catalog if p['guid'].lower() == guid), None)
+          if plugin is None:
+              plugin = {
+                  'guid': guid,
+                  'name': 'SeerrStream',
+                  'description': 'Resolve indexed movies in Moonbase Seerr detail responses.',
+                  'overview': 'Supply missing Jellyfin IDs without changing Seerr status.',
+                  'owner': repo.split('/')[0],
+                  'category': 'General',
+                  'versions': []
+              }
+              catalog.append(plugin)
+          entry = {
+              'version': version,
+              'targetAbi': '12.4.0.0',
+              'sourceUrl': f'https://github.com/{repo}/releases/download/seerrstream-v{version}/{asset}',
+              'checksum': hashlib.md5((Path('dist-seerrstream') / asset).read_bytes()).hexdigest(),
+              'timestamp': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'changelog': 'Movie-detail response enrichment for processing titles; no client changes.'
+          }
+          plugin['versions'] = [v for v in plugin['versions'] if v['version'] != version] + [entry]
+          plugin['versions'].sort(key=lambda v: tuple(map(int, v['version'].split('.'))), reverse=True)
+          path.write_text(json.dumps(catalog, indent=2) + '\n')
+          PY
+          python3 -m json.tool seerrstream/manifest.json >/dev/null
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add seerrstream/manifest.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish SeerrStream $VERSION manifest [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
