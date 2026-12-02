@@ -14,10 +14,25 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.TorrentStream;
 
-public sealed class Config : BasePluginConfiguration { }
-public sealed class Plugin : BasePlugin<Config>
+public sealed class Config : BasePluginConfiguration
 {
-    public Plugin(IApplicationPaths paths, IXmlSerializer serializer) : base(paths, serializer) { }
+    public bool Enabled { get; set; }
+    public string QbitUrl { get; set; } = "";
+    public string QbitUsername { get; set; } = "";
+    public string QbitPassword { get; set; } = "";
+    public string DownloadDirectories { get; set; } = "";
+    public string QbitPathPrefix { get; set; } = "";
+    public string JellyfinPathPrefix { get; set; } = "";
+    public int StreamPort { get; set; } = 8766;
+    public int PieceWaitSeconds { get; set; } = 120;
+    public int ApiTimeoutSeconds { get; set; } = 10;
+}
+public sealed class Plugin : BasePlugin<Config>, IHasWebPages
+{
+    public Plugin(IApplicationPaths paths, IXmlSerializer serializer) : base(paths, serializer) { Instance = this; }
+    public static Plugin? Instance { get; private set; }
+    public IEnumerable<PluginPageInfo> GetPages() =>
+        [new PluginPageInfo { Name = Name, EmbeddedResourcePath = "Jellyfin.Plugin.TorrentStream.Configuration.configPage.html" }];
     public override string Name => "TorrentStream (experimental)";
     public override Guid Id => Guid.Parse("5dcae3fc-a348-4d02-815d-303912fdb1a6");
     public override string Description => "Piece-aware qBittorrent playback for Jellyfin 12.4";
@@ -26,7 +41,6 @@ public sealed class Registration : IPluginServiceRegistrator
 {
     public void RegisterServices(IServiceCollection services, IServerApplicationHost host)
     {
-        if (Environment.GetEnvironmentVariable("TORRENTSTREAM_ENABLED") != "1") return;
         var old = services.LastOrDefault(x => x.ServiceType == typeof(IMediaSourceManager));
         // Only decorate the expected registration. Never replace a third-party decorator.
         if (old?.ImplementationType?.FullName != "Emby.Server.Implementations.Library.MediaSourceManager") return;
@@ -74,7 +88,7 @@ public class SourceProxy : DispatchProxy, IDisposable
     }
     private async Task Rewrite(MediaSourceInfo source, CancellationToken ct)
     {
-        if (source.Protocol != MediaProtocol.File || !Qbit.InScope(source.Path)) return;
+        if (!_bridge.Enabled || source.Protocol != MediaProtocol.File || !_bridge.Api.InScope(source.Path)) return;
         var file = await _bridge.Api.Resolve(source.Path, ct);
         if (file.Complete) return;
         if (!_bridge.Ready) throw new InvalidOperationException("TorrentStream loopback server is not running");
