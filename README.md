@@ -19,7 +19,8 @@ All installation-specific settings are saved through the plugin's dashboard page
 | --- | --- | --- |
 | Enable torrent streaming | Off | Opt in after configuring the plugin. |
 | qBittorrent Web UI URL | Empty | HTTP(S) address reachable by the Jellyfin server. |
-| Username / password | Empty | qBittorrent credentials; blank only if authentication is not required. |
+| Username / password | Empty | Used when no API key is set; blank only if authentication is not required. |
+| API key | Empty | Optional qBittorrent 5.2+ bearer key. Takes precedence over username/password; no cookie login or automatic fallback. |
 | Allowed download directories | Empty | Separate absolute Jellyfin-side directories with semicolons (e.g. `/downloads/movies; /downloads/tv`). Legacy newline-separated settings are also supported. Use narrow download-specific roots. |
 | qBittorrent / Jellyfin path prefixes | Empty | Optional single mapping for shared files mounted at different absolute paths. Both must be set together. Both paths must use the Jellyfin host OS's path syntax. |
 | Internal loopback port | 8766 | No external port publication. |
@@ -28,7 +29,7 @@ All installation-specific settings are saved through the plugin's dashboard page
 
 For example, if qBittorrent reports `/downloads/movies/film.mkv` and Jellyfin sees `/mnt/media/incoming/movies/film.mkv`, set the qBittorrent prefix to `/downloads`, the Jellyfin prefix to `/mnt/media/incoming`, and the allowed directory to `/mnt/media/incoming/movies`.
 
-Settings take effect after restarting Jellyfin. Credentials are stored in Jellyfin's plugin configuration XML, not in the source code; protect the configuration directory and backups. Use HTTPS for connections across untrusted networks. The listener binds only to loopback and uses a random per-process token. Never expose or reverse-proxy it.
+Settings take effect after restarting Jellyfin. Credentials and API keys are stored in Jellyfin's plugin configuration XML, not in the source code; protect the configuration directory and backups. Use HTTPS for connections across untrusted networks. The listener binds only to loopback and uses a random per-process token. Never expose or reverse-proxy it.
 
 ## Validate playback
 
@@ -43,7 +44,15 @@ Settings take effect after restarting Jellyfin. Credentials are stored in Jellyf
 
 Run `bash build.sh` on a Docker host, or use GitHub Actions. The project targets .NET 10 and Jellyfin 12.4.0 dependencies. GitHub Actions builds and publishes versioned release ZIPs and updates the manifest.
 
+## Seeking and cancellation
+
+The private Kestrel listener supports independent HTTP byte ranges with per-request cancellation. When FFmpeg closes a connection, pending qBittorrent API calls, missing-piece waits and file writes are cancelled, releasing the request slot. A new range request is independent of previous requests and other viewers, including viewers of the same torrent. The bridge does not change torrent priorities. If a missing piece times out before data is sent, the bridge returns HTTP 504; after data has been sent it aborts the response. The next request may retry. Jellyfin/FFmpeg clients must still issue a new request or restart playback when necessary; seamless recovery is not guaranteed if a client keeps the old connection open or stops issuing requests.
+
+Test a seek into an unavailable region, then seek back into verified data; repeat with a second viewer. Confirm normal playback, cancellation, resumption and timeout recovery. Do not publish the random loopback URL token.
+
 ## qBittorrent authentication troubleshooting
+
+For qBittorrent 5.2 or later, generate/copy an API key in Web UI settings and paste it into TorrentStream's optional API key field. Save and restart Jellyfin. This uses the Authorization Bearer header on each API request, avoiding the session-cookie login flow. Clear the key to use username/password instead. API keys grant broad access; keep them private and use HTTPS across untrusted networks.
 
 A 403 from the login endpoint can indicate an IP ban after failed credentials or Web UI security validation. Verify the URL, saved credentials and qBittorrent logs; allow the configured ban to expire if necessary. Keep host-header and CSRF protection enabled and configure the expected hostname if needed. The plugin does not impose a login retry cooldown; qBittorrent's own authentication limits still apply. Do not attempt incomplete playback while the API is unavailable.
 

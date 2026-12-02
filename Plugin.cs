@@ -20,6 +20,7 @@ public sealed class Config : BasePluginConfiguration
     public string QbitUrl { get; set; } = "";
     public string QbitUsername { get; set; } = "";
     public string QbitPassword { get; set; } = "";
+    public string QbitApiKey { get; set; } = "";
     public string DownloadDirectories { get; set; } = "";
     public string QbitPathPrefix { get; set; } = "";
     public string JellyfinPathPrefix { get; set; } = "";
@@ -88,7 +89,7 @@ public class SourceProxy : DispatchProxy, IDisposable
     }
     private async Task Rewrite(MediaSourceInfo source, CancellationToken ct)
     {
-        if (!_bridge.Enabled || source.Protocol != MediaProtocol.File || !_bridge.Api.InScope(source.Path)) return;
+        if (!_bridge.Ready || source.Protocol != MediaProtocol.File || !_bridge.Api.InScope(source.Path)) return;
         TorrentFile? file;
         try {
             file = await _bridge.Api.Resolve(source.Path, ct);
@@ -97,11 +98,11 @@ public class SourceProxy : DispatchProxy, IDisposable
         } catch (Exception ex) {
             // qBittorrent is optional for normal library playback. No source changes have been made.
             // A download whose status is unknown is left to Jellyfin, not advertised as piece-safe.
-            _log.LogWarning("TorrentStream could not verify torrent status ({ErrorType}); leaving normal playback unchanged", ex.GetType().Name);
+            _log.LogWarning("TorrentStream could not verify torrent status ({ErrorType}, HTTP {Status}); leaving normal playback unchanged", ex.GetType().Name, (ex as HttpRequestException)?.StatusCode);
             return;
         }
         if (file is null || file.Complete) return;
-        if (!_bridge.Ready) throw new InvalidOperationException("TorrentStream loopback server is not running");
+        if (!_bridge.Ready) return;
         var url = _bridge.Url(file);
         source.Path = url; source.Protocol = MediaProtocol.Http;
         source.EncoderPath = url; source.EncoderProtocol = MediaProtocol.Http;
