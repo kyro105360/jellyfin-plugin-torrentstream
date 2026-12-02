@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>AutoScan</title></head>
+<body>
+<div id="AutoScanConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+  <div data-role="content"><div class="content-primary">
+    <h2>AutoScan</h2>
+    <p>Refresh dedicated download libraries when file paths change and no playback is active. Paused sessions also count as active. Scans already started are allowed to finish. Save and restart Jellyfin to apply settings.</p>
+    <form id="AutoScanConfigForm">
+      <div class="checkboxContainer checkboxContainer-withDescription"><label class="emby-checkbox-label">
+        <input id="AutoScanEnabled" type="checkbox" is="emby-checkbox"><span>Enable AutoScan</span>
+      </label><div class="fieldDescription">Disabled by default.</div></div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="AutoScanDownloadDirectories">Download directories</label>
+        <input id="AutoScanDownloadDirectories" is="emby-input" type="text" placeholder="/downloads/movies; /downloads/tv">
+        <div class="fieldDescription">Separate absolute Jellyfin paths with semicolons. Each monitored library must contain only configured locations.</div>
+      </div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="AutoScanScanIntervalSeconds">Polling interval (seconds)</label>
+        <input id="AutoScanScanIntervalSeconds" is="emby-input" type="number" min="1" max="3600" step="1" required>
+      </div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="AutoScanIdleGraceSeconds">Idle grace period (seconds)</label>
+        <input id="AutoScanIdleGraceSeconds" is="emby-input" type="number" min="0" max="3600" step="1" required>
+        <div class="fieldDescription">Minimum time since active playback was last observed. Set to zero to scan at the first idle poll.</div>
+      </div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="AutoScanExtensions">File extensions</label>
+        <input id="AutoScanExtensions" is="emby-input" type="text" required>
+        <div class="fieldDescription">Semicolon-separated video and subtitle extensions. File size and modification time are ignored.</div>
+      </div>
+      <p id="AutoScanStatus" role="status"></p>
+      <button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button>
+    </form>
+  </div></div>
+  <script>
+    (function () {
+      var page=document.querySelector('#AutoScanConfigPage');
+      var form=page.querySelector('#AutoScanConfigForm');
+      var save=form.querySelector('button[type=submit]');
+      var status=page.querySelector('#AutoScanStatus');
+      var id='34c7bf1e-18be-4697-8dbc-2965e8d35c59';
+      var defaults={DownloadDirectories:'',ScanIntervalSeconds:60,IdleGraceSeconds:30,Extensions:'.mkv;.mp4;.avi;.m4v;.mov;.ts;.webm;.srt;.ass;.ssa;.sub;.idx;.vtt;.sup'};
+      var loaded=false;
+      function field(key){return page.querySelector('#AutoScan'+key);}
+      function normalize(value){return String(value||'').split(/[;\r\n]+/).map(function(p){return p.trim();}).filter(Boolean).join('; ');}
+      page.addEventListener('pageshow',async function(){
+        loaded=false; save.disabled=true; status.textContent='';
+        try {
+          var config=await ApiClient.getPluginConfiguration(id);
+          field('Enabled').checked=config.Enabled===true;
+          Object.keys(defaults).forEach(function(key){field(key).value=config[key]==null?defaults[key]:config[key];});
+          field('DownloadDirectories').value=normalize(config.DownloadDirectories);
+          loaded=true;save.disabled=false;
+        } catch(e){status.textContent='Could not load AutoScan settings.';}
+      });
+      form.addEventListener('submit',async function(event){
+        event.preventDefault();
+        if(!loaded||!form.reportValidity())return;
+        var enabled=field('Enabled').checked;
+        var roots=normalize(field('DownloadDirectories').value);
+        if(enabled&&!roots){status.textContent='Enter at least one download directory.';return;}
+        save.disabled=true;
+        try {
+          var config=await ApiClient.getPluginConfiguration(id);
+          config.Enabled=enabled;
+          Object.keys(defaults).forEach(function(key){config[key]=typeof defaults[key]==='number'?Number(field(key).value):field(key).value;});
+          config.DownloadDirectories=roots;
+          var result=await ApiClient.updatePluginConfiguration(id,config);
+          Dashboard.processPluginConfigurationUpdateResult(result);
+          status.textContent='Saved. Restart Jellyfin to apply settings.';
+        } catch(e){status.textContent='Could not save AutoScan settings.';}
+        finally{save.disabled=false;}
+      });
+    })();
+  </script>
+</div>
+</body>
+</html>
