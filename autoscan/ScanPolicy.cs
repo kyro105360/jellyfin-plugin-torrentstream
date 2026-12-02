@@ -50,48 +50,16 @@ internal static class PathSnapshot
     }
 }
 
-// Playback notification never waits for a scan or invokes its cancellation
-// callbacks synchronously on Jellyfin's session-event thread.
+// Polling-only idle gate. It never cancels an in-progress refresh.
 internal sealed class PlaybackGate
 {
-    private readonly object _sync = new();
-    private long _lastActivity = Stopwatch.GetTimestamp();
-    private CancellationTokenSource? _active;
-    private Task? _cancellation;
-
-    internal void ObservePlayback()
+    private long _lastBusy = Stopwatch.GetTimestamp();
+    internal bool CanStart(bool busy, TimeSpan grace)
     {
-        lock (_sync) {
-            _lastActivity = Stopwatch.GetTimestamp();
-            if (_active is not null && _cancellation is null)
-                _cancellation = _active.CancelAsync();
+        if (busy) {
+            _lastBusy = Stopwatch.GetTimestamp();
+            return false;
         }
-    }
-
-    internal bool IsQuiet(TimeSpan grace)
-    {
-        lock (_sync) return Stopwatch.GetElapsedTime(_lastActivity) >= grace;
-    }
-
-    internal CancellationTokenSource? TryBegin(TimeSpan grace, CancellationToken stoppingToken)
-    {
-        lock (_sync) {
-            if (_active is not null || Stopwatch.GetElapsedTime(_lastActivity) < grace) return null;
-            _active = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            return _active;
-        }
-    }
-
-    internal async Task EndAsync(CancellationTokenSource scan)
-    {
-        Task? cancellation;
-        lock (_sync) {
-            if (!ReferenceEquals(_active, scan)) throw new InvalidOperationException("Unexpected scan lease");
-            cancellation = _cancellation;
-            _active = null;
-            _cancellation = null;
-        }
-        try { if (cancellation is not null) await cancellation.ConfigureAwait(false); }
-        finally { scan.Dispose(); }
+        return Stopwatch.GetElapsedTime(_lastBusy) >= grace;
     }
 }
