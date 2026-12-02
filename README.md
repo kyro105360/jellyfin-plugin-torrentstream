@@ -1,28 +1,55 @@
-# Jellyfin TorrentStream — 12.4 experimental source preview
+# Jellyfin TorrentStream
 
-This is a C# port of the Python bridge and wrapper, with an opt-in media-source manager decorator and a private loopback HTTP Range server in the Jellyfin process. It is **not a compiled or tested release**. The current authoring environment has no .NET SDK or Docker. Build and validate on a disposable/test Jellyfin installation before replacing production components.
+Experimental piece-aware streaming of in-progress qBittorrent files with Jellyfin 12.4. The plugin integrates the streaming bridge and media-source interception into the Jellyfin process. No separate streamer container or FFmpeg wrapper is required.
 
-## Build on your Docker host
+## Installation
 
-From this folder: `bash build.sh`. This uses the .NET 10 SDK image and Jellyfin NuGet packages pinned to 12.4.0. A NuGet restore/build failure is a blocker, not a reason to install random DLLs. The host must have Docker and internet access to pull the image and restore packages.
+1. Back up your Jellyfin configuration and keep any previous playback workaround available.
+2. Add the repository manifest URL in Jellyfin Dashboard → Plugins → Repositories:
+   `https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/manifest.json`
+3. Install TorrentStream (experimental) from the catalog and restart Jellyfin.
+4. Open Dashboard → Plugins → My Plugins → TorrentStream (experimental) and configure the settings below. Enable streaming, save and restart Jellyfin again.
+5. If using an old FFmpeg wrapper, restore Jellyfin's bundled FFmpeg path and remove the wrapper mount and environment override before testing.
 
-## Test installation
+## Configuration
 
-1. Back up your Jellyfin configuration. Keep your existing streamer and wrapper available for rollback. Pin the Jellyfin image to `jellyfin/jellyfin:12.4` while testing.
-2. From your Compose directory create `jellyfin-config/plugins/TorrentStream` and copy **only** `Jellyfin.Plugin.TorrentStream.dll` from the build directory to it. Do not copy Jellyfin dependency DLLs. Stop Jellyfin before replacing a DLL.
-3. Under Jellyfin's environment retain `QBITTORRENT_USERNAME` and `QBITTORRENT_PASSWORD`; set `QBITTORRENT_URL=http://gluetun:8081` and `TORRENTSTREAM_ENABLED=1`. Optional: `TORRENTSTREAM_PORT=8766`, `TORRENTSTREAM_WAIT=120`.
-4. Remove `JELLYFIN_FFMPEG=/opt/ffmpeg-wrapper/ffmpeg` and the wrapper bind mount for the test. Check the Jellyfin dashboard's FFmpeg executable path if it was manually persisted in settings; restore the bundled `/usr/lib/jellyfin-ffmpeg/ffmpeg`. Do not change GPU devices. Recreate Jellyfin (`docker compose up -d --force-recreate jellyfin`). The old streamer can remain running while testing; it is not used by the native plugin.
-5. Check logs for `TorrentStream listening on loopback port 8766`. No port publication is needed. A separate random per-process token and loopback listener prevent ordinary external access. Do not proxy this port. Credentials are read from environment variables, not plugin UI.
-6. With an authorized sequential MKV download in `/data/downloads/movies` or `/data/downloads/tv`, ensure it is already visible in a test Jellyfin library and has usable stream metadata. Play at a lower quality to ensure transcoding. Look for `TorrentStream redirected incomplete torrent`, `waiting`, and `resumed`. Confirm FFmpeg actually uses the loopback HTTP URL. Pause the torrent, let the reader reach a missing piece, resume within the timeout and verify playback continues. Test seeking to downloaded data, ordinary completed media and NVIDIA transcoding. Verify the original path is used when a torrent is fully verified.
-7. Only remove the old torrent-streamer container after the test succeeds.
+All installation-specific settings are saved through the plugin's dashboard page. No TorrentStream environment variables are required. Existing users of the initial environment-based preview must enter their settings in the UI; old environment variables are no longer read.
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Enable torrent streaming | Off | Opt in after configuring the plugin. |
+| qBittorrent Web UI URL | Empty | HTTP(S) address reachable by the Jellyfin server. |
+| Username / password | Empty | qBittorrent credentials; blank only if authentication is not required. |
+| Allowed download directories | Empty | One absolute Jellyfin-side directory per line. Use narrow download-specific roots. |
+| qBittorrent / Jellyfin path prefixes | Empty | Optional single mapping for shared files mounted at different absolute paths. Both must be set together. Both paths must use the Jellyfin host OS's path syntax. |
+| Internal loopback port | 8766 | No external port publication. |
+| Missing-piece wait | 120 seconds | Range 5–600 seconds. |
+| API timeout | 10 seconds | Range 2–120 seconds. |
+
+For example, if qBittorrent reports `/downloads/movies/film.mkv` and Jellyfin sees `/mnt/media/incoming/movies/film.mkv`, set the qBittorrent prefix to `/downloads`, the Jellyfin prefix to `/mnt/media/incoming`, and the allowed directory to `/mnt/media/incoming/movies`.
+
+Settings take effect after restarting Jellyfin. Credentials are stored in Jellyfin's plugin configuration XML, not in the source code; protect the configuration directory and backups. Use HTTPS for connections across untrusted networks. The listener binds only to loopback and uses a random per-process token. Never expose or reverse-proxy it.
+
+## Validate playback
+
+1. Enable sequential downloading and first/last-piece priority in qBittorrent; disable the incomplete-file extension. Use a video you are authorized to download.
+2. Make the incomplete file visible in a test Jellyfin library with usable stream metadata.
+3. Check for `TorrentStream listening on loopback port` in server logs. If disabled, misconfigured or the media-source registration is incompatible, playback interception may not be active; inspect logs before testing.
+4. Start playback at a lower quality to force transcoding. Verify the FFmpeg input is a loopback HTTP URL (do not share its token). Look for `TorrentStream redirected incomplete torrent`, `waiting` and `resumed`.
+5. Pause the download, let the reader reach a missing piece, resume within the configured timeout, and verify playback continues. Test normal completed media, seeking and GPU transcoding.
+6. Remove the old streamer only after the replacement works.
+
+## Build
+
+Run `bash build.sh` on a Docker host, or use GitHub Actions. The project targets .NET 10 and Jellyfin 12.4.0 dependencies. GitHub Actions builds and publishes versioned release ZIPs and updates the manifest.
 
 ## Rollback
 
-Stop Jellyfin, remove the plugin folder, restore the old wrapper mount/environment and FFmpeg setting, and recreate Jellyfin. Removing `TORRENTSTREAM_ENABLED` also prevents the decorator and bridge from registering on next start.
+Disable TorrentStream in its settings and restart Jellyfin, or uninstall the plugin and restart. Restore the old wrapper/streamer if needed.
 
-## Design and limits
+## Design and limitations
 
-- Uses Jellyfin 12.4's plugin service registration to decorate IMediaSourceManager, not a priority hack on IMediaSourceProvider. It preserves media source IDs and changes Path/EncoderPath and protocol for incomplete files. It forwards other manager methods. This is version-sensitive and might conflict with other plugins.
-- The loopback listener supports GET, HEAD, single-byte ranges, bounded concurrent requests, cancellation on host shutdown, timeouts, and normal final EOF. It checks qBittorrent piece states before reads. Unaligned multifile ranges conservatively wait for an extra possible piece. Missing or ambiguous torrent matches in the two download folders fail closed. Symlinked paths are refused. It assumes torrent files are not being concurrently modified by other writers, moved, or rechecked; those cases are not guaranteed safe.
-- qBittorrent sequential and first/last piece settings remain manual. No .!qB support. No automatic library discovery or import transition. No settings page yet. No guarantee of FFprobe/metadata scanning, seek behavior, client timeouts, or every playback path; some paths may bypass the decorated manager. Do not treat this as a fully reliable replacement until tested. A missing piece can delay FFmpeg probing or HLS startup. Direct Play must not bypass the bridge; verify with actual logs.
-- No integration or compilation tests were possible here. The included source is a prototype, not a binary release. Jellyfin 12.4 internals: https://github.com/jellyfin/jellyfin/blob/v12.4/Emby.Server.Implementations/Library/MediaSourceManager.cs and https://github.com/jellyfin/jellyfin/blob/v12.4/Emby.Server.Implementations/ApplicationHost.cs .
+- Uses a version-sensitive IMediaSourceManager decorator. It may conflict with other plugins or fail to intercept some playback paths. The settings UI is not proof of playback interception.
+- Loopback HTTP supports GET, HEAD, single ranges, piece-state checks, bounded concurrency and normal final EOF. Unaligned multi-file ranges conservatively wait for potentially overlapping pieces. Missing or ambiguous torrent matches within configured directories fail closed; symlinked media is refused.
+- Assumes torrent files are not simultaneously modified by other writers, moved, or rechecked. No .!qB support, automatic library discovery/import transition, automatic sequential downloading or guarantee of metadata probing or all clients' timeouts.
+- Builds and actual server playback must be validated. This is experimental software, not a production reliability guarantee.

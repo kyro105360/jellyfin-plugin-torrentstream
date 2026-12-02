@@ -12,14 +12,24 @@ public sealed class Bridge : BackgroundService
     private readonly ILogger<Bridge> _log;
     private readonly HttpListener _listener = new();
     private readonly string _token = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
-    private readonly int _port = int.TryParse(Environment.GetEnvironmentVariable("TORRENTSTREAM_PORT"),out int p) && p>1024 && p<65536 ? p : 8766;
-    private readonly int _wait = int.TryParse(Environment.GetEnvironmentVariable("TORRENTSTREAM_WAIT"),out int w) ? Math.Clamp(w,5,600) : 120;
+    private int _port;
+    private int _wait;
+    private volatile bool _enabled;
+    public bool Enabled => _enabled;
     private readonly SemaphoreSlim _slots = new(32,32);
     public bool Ready => _listener.IsListening;
     public Bridge(Qbit api, ILogger<Bridge> log) { Api=api; _log=log; }
     public string Url(TorrentFile f) => $"http://127.0.0.1:{_port}/{_token}/{f.Hash}/{f.Index}/{Uri.EscapeDataString(Path.GetFileName(f.Path))}";
     protected override async Task ExecuteAsync(CancellationToken ct) {
         try {
+            var config = Plugin.Instance?.Configuration;
+            if (config is null) { _log.LogWarning("TorrentStream configuration unavailable at startup; streaming disabled"); return; }
+            if (!config.Enabled) { _log.LogInformation("TorrentStream disabled in plugin settings"); return; }
+            if (config.StreamPort is < 1025 or > 65535) throw new ArgumentException("Stream port must be between 1025 and 65535");
+            _port = config.StreamPort;
+            _wait = Math.Clamp(config.PieceWaitSeconds,5,600);
+            Api.Configure(config);
+            _enabled = true;
             _listener.Prefixes.Add($"http://127.0.0.1:{_port}/"); _listener.Start();
             _log.LogInformation("TorrentStream listening on loopback port {Port}",_port);
             while(!ct.IsCancellationRequested) {
