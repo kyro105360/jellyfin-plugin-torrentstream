@@ -1,0 +1,20 @@
+[
+  {
+    "guid": "5dcae3fc-a348-4d02-815d-303912fdb1a6",
+    "name": "TorrentStream (experimental)",
+    "description": "Piece-aware qBittorrent playback for Jellyfin 12.4.",
+    "overview": "Stream incomplete torrent downloads.",
+    "owner": "kyro105360",
+    "category": "General",
+    "versions": [
+      {
+        "version": "0.1.4.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.4.1/TorrentStream-0.1.4.1.zip",
+        "checksum": "ae92459c5fbb4ce7dd1384860f984e11",
+        "timestamp": "2026-12-02T02:06:58Z",
+        "changelog": "Experimental build; requires Jellyfin 12.4 and opt-in environment configuration."
+      }
+    ]
+  }
+]
