@@ -1,0 +1,138 @@
+name: Build AutoScan
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'autoscan/**'
+      - '!autoscan/manifest.json'
+      - '.github/workflows/autoscan.yml'
+  pull_request:
+    paths:
+      - 'autoscan/**'
+      - '.github/workflows/autoscan.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Set version
+        id: version
+        run: echo "version=0.1.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - name: Build AutoScan
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          dotnet build autoscan/Jellyfin.Plugin.AutoScan.csproj -c Release -o build-autoscan \
+            -p:Version="$VERSION" -p:AssemblyVersion="$VERSION" -p:FileVersion="$VERSION"
+      - name: Test AutoScan policy
+        run: dotnet run --project autoscan/tests/PolicyRegression/PolicyRegression.csproj -c Release
+      - name: Package AutoScan
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist-autoscan
+          zip -j "dist-autoscan/AutoScan-${VERSION}.zip" build-autoscan/Jellyfin.Plugin.AutoScan.dll
+          unzip -t "dist-autoscan/AutoScan-${VERSION}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-AutoScan
+          path: dist-autoscan/*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: autoscan-release-main
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: Jellyfin-AutoScan
+          path: dist-autoscan
+      - name: Publish AutoScan release
+        run: |
+          set -euo pipefail
+          asset="AutoScan-${VERSION}.zip"
+          tag="autoscan-v${VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            mkdir -p existing
+            gh release download "$tag" --pattern "$asset" --dir existing
+            cmp "dist-autoscan/$asset" "existing/$asset"
+          else
+            gh release create "$tag" "dist-autoscan/$asset" \
+              --target "$GITHUB_SHA" --title "AutoScan $VERSION (playback-aware)" \
+              --notes "Experimental standalone Jellyfin 12.4 plugin. Live integration requires testing." \
+              --prerelease --latest=false
+          fi
+      - name: Publish AutoScan manifest
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          version = os.environ['VERSION']
+          repo = os.environ['GITHUB_REPOSITORY']
+          asset = f'AutoScan-{version}.zip'
+          path = Path('autoscan/manifest.json')
+          catalog = json.loads(path.read_text())
+          guid = '34c7bf1e-18be-4697-8dbc-2965e8d35c59'
+          plugin = next((p for p in catalog if p['guid'].lower() == guid), None)
+          if plugin is None:
+              plugin = {
+                  'guid': guid,
+                  'name': 'AutoScan (playback-aware)',
+                  'description': 'Refresh download libraries on file path changes while playback is idle.',
+                  'overview': 'Playback-aware path-only library scanning.',
+                  'owner': repo.split('/')[0],
+                  'category': 'General',
+                  'versions': []
+              }
+              catalog.append(plugin)
+          entry = {
+              'version': version,
+              'targetAbi': '12.4.0.0',
+              'sourceUrl': f'https://github.com/{repo}/releases/download/autoscan-v{version}/{asset}',
+              'checksum': hashlib.md5((Path('dist-autoscan') / asset).read_bytes()).hexdigest(),
+              'timestamp': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'changelog': 'Path-only scanning with playback deferral. Running scans are not cancelled on playback start.'
+          }
+          plugin['versions'] = [v for v in plugin['versions'] if v['version'] != version] + [entry]
+          plugin['versions'].sort(key=lambda v: tuple(map(int, v['version'].split('.'))), reverse=True)
+          path.write_text(json.dumps(catalog, indent=2) + '\n')
+          PY
+          python3 -m json.tool autoscan/manifest.json >/dev/null
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add autoscan/manifest.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish AutoScan $VERSION manifest [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
