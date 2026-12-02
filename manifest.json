@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.19.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.19.1/TorrentStream-0.1.19.1.zip",
+        "checksum": "c6b2298353ddce09d6a1d09248677761",
+        "timestamp": "2026-12-02T04:18:17Z",
+        "changelog": "Experimental Jellyfin 12.4 build with cancellable range requests and optional qBittorrent API-key authentication. Save settings and restart Jellyfin."
+      },
+      {
         "version": "0.1.15.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.15.1/TorrentStream-0.1.15.1.zip",
