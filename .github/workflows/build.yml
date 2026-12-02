@@ -33,6 +33,8 @@ jobs:
         run: |
           dotnet build Jellyfin.Plugin.TorrentStream.csproj -c Release -o build \
             -p:Version="$VERSION" -p:AssemblyVersion="$VERSION" -p:FileVersion="$VERSION"
+      - name: Run bridge regression tests
+        run: dotnet run --project tests/BridgeRegression/BridgeRegression.csproj -c Release
       - name: Package plugin
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -117,7 +119,7 @@ jobs:
               'sourceUrl': f'https://github.com/{repo}/releases/download/v{version}/{asset}',
               'checksum': hashlib.md5((Path('dist') / asset).read_bytes()).hexdigest(),
               'timestamp': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-              'changelog': 'Experimental Jellyfin 12.4 build with dashboard configuration. Save settings and restart Jellyfin.'
+              'changelog': 'Experimental Jellyfin 12.4 build with cancellable range requests and optional qBittorrent API-key authentication. Save settings and restart Jellyfin.'
           }
           plugin['versions'] = [v for v in plugin['versions'] if v['version'] != version] + [entry]
           plugin['versions'].sort(key=lambda v: tuple(map(int, v['version'].split('.'))), reverse=True)
