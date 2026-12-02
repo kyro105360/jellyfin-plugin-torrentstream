@@ -1,1 +1,20 @@
-[]
+[
+  {
+    "guid": "34c7bf1e-18be-4697-8dbc-2965e8d35c59",
+    "name": "AutoScan (playback-aware)",
+    "description": "Refresh download libraries on file path changes while playback is idle.",
+    "overview": "Playback-aware path-only library scanning.",
+    "owner": "kyro105360",
+    "category": "General",
+    "versions": [
+      {
+        "version": "0.1.2.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/autoscan-v0.1.2.1/AutoScan-0.1.2.1.zip",
+        "checksum": "1a511e9eb85ea01df5bc2778b2f6b2d7",
+        "timestamp": "2026-12-02T03:42:48Z",
+        "changelog": "Path-only scanning with playback deferral. Running scans are not cancelled on playback start."
+      }
+    ]
+  }
+]
