@@ -3,6 +3,8 @@ name: Build TorrentStream
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'manifest.json'
   pull_request:
   workflow_dispatch:
 
@@ -12,16 +14,123 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Set plugin version
+        id: version
+        shell: bash
+        run: echo "version=0.1.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
       - name: Build plugin
-        run: dotnet build Jellyfin.Plugin.TorrentStream.csproj -c Release -o build
-      - name: Upload plugin
-        uses: actions/upload-artifact@v4
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          dotnet build Jellyfin.Plugin.TorrentStream.csproj -c Release -o build \
+            -p:Version="$VERSION" -p:AssemblyVersion="$VERSION" -p:FileVersion="$VERSION"
+      - name: Package plugin
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          zip -j "dist/TorrentStream-${VERSION}.zip" build/Jellyfin.Plugin.TorrentStream.dll
+          unzip -t "dist/TorrentStream-${VERSION}.zip"
+      - uses: actions/upload-artifact@v4
         with:
           name: Jellyfin-TorrentStream
-          path: build/Jellyfin.Plugin.TorrentStream.dll
+          path: dist/*.zip
           if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: torrentstream-release-main
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: Jellyfin-TorrentStream
+          path: dist
+      - name: Publish release ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="TorrentStream-${VERSION}.zip"
+          tag="v${VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            mkdir -p existing
+            gh release download "$tag" --pattern "$asset" --dir existing
+            cmp "dist/$asset" "existing/$asset"
+          else
+            gh release create "$tag" "dist/$asset" \
+              --target "$GITHUB_SHA" --title "TorrentStream $VERSION (experimental)" \
+              --notes "Experimental Jellyfin 12.4 build. Playback integration is not yet validated." \
+              --prerelease
+          fi
+      - name: Generate or update Jellyfin manifest
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          version = os.environ['VERSION']
+          repo = os.environ['GITHUB_REPOSITORY']
+          asset = f'TorrentStream-{version}.zip'
+          guid = '5dcae3fc-a348-4d02-815d-303912fdb1a6'
+          path = Path('manifest.json')
+          catalog = json.loads(path.read_text()) if path.exists() else []
+          plugin = next((p for p in catalog if p['guid'].lower() == guid), None)
+          if plugin is None:
+              plugin = {
+                  'guid': guid,
+                  'name': 'TorrentStream (experimental)',
+                  'description': 'Piece-aware qBittorrent playback for Jellyfin 12.4.',
+                  'overview': 'Stream incomplete torrent downloads.',
+                  'owner': repo.split('/')[0],
+                  'category': 'General',
+                  'versions': []
+              }
+              catalog.append(plugin)
+          entry = {
+              'version': version,
+              'targetAbi': '12.4.0.0',
+              'sourceUrl': f'https://github.com/{repo}/releases/download/v{version}/{asset}',
+              'checksum': hashlib.md5((Path('dist') / asset).read_bytes()).hexdigest(),
+              'timestamp': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'changelog': 'Experimental build; requires Jellyfin 12.4 and opt-in environment configuration.'
+          }
+          plugin['versions'] = [v for v in plugin['versions'] if v['version'] != version] + [entry]
+          plugin['versions'].sort(key=lambda v: tuple(map(int, v['version'].split('.'))), reverse=True)
+          path.write_text(json.dumps(catalog, indent=2) + '\n')
+          PY
+          python3 -m json.tool manifest.json >/dev/null
+      - name: Commit manifest
+        shell: bash
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add manifest.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish TorrentStream $VERSION manifest [skip ci]"
+            git push origin HEAD:main
+          fi
