@@ -45,7 +45,7 @@ Run `bash build.sh` on a Docker host, or use GitHub Actions. The project targets
 
 ## qBittorrent authentication troubleshooting
 
-A 403 from the login endpoint can indicate an IP ban after failed credentials or Web UI security validation. Verify the URL, saved credentials and qBittorrent logs; allow the configured ban to expire if necessary. Keep host-header and CSRF protection enabled and configure the expected hostname if needed. The plugin pauses authentication retries for one minute after a failed login. Do not attempt incomplete playback while the API is unavailable.
+A 403 from the login endpoint can indicate an IP ban after failed credentials or Web UI security validation. Verify the URL, saved credentials and qBittorrent logs; allow the configured ban to expire if necessary. Keep host-header and CSRF protection enabled and configure the expected hostname if needed. The plugin does not impose a login retry cooldown; qBittorrent's own authentication limits still apply. Do not attempt incomplete playback while the API is unavailable.
 
 ## Rollback
 
