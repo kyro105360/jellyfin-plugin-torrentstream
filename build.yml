@@ -1,0 +1,27 @@
+name: Build TorrentStream
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build plugin
+        run: dotnet build Jellyfin.Plugin.TorrentStream.csproj -c Release -o build
+      - name: Upload plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-TorrentStream
+          path: build/Jellyfin.Plugin.TorrentStream.dll
+          if-no-files-found: error
