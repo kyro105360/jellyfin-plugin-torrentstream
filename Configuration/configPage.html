@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>TorrentStream</title></head>
+<body>
+<div id="TorrentStreamConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-textarea">
+  <div data-role="content"><div class="content-primary">
+    <h2>TorrentStream</h2>
+    <p>Experimental piece-aware playback. Save settings and restart Jellyfin to apply them. Enable sequential downloading in qBittorrent separately.</p>
+    <form id="TorrentStreamConfigForm">
+      <div class="checkboxContainer checkboxContainer-withDescription"><label class="emby-checkbox-label">
+        <input id="Enabled" type="checkbox" is="emby-checkbox"><span>Enable torrent streaming</span>
+      </label><div class="fieldDescription">Disabled by default. When disabled, playback is not redirected.</div></div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="QbitUrl">qBittorrent Web UI URL</label>
+        <input id="QbitUrl" is="emby-input" type="url" placeholder="e.g. http://qbittorrent:8080">
+        <div class="fieldDescription">Use an address reachable from the Jellyfin server.</div>
+      </div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="QbitUsername">qBittorrent username</label>
+        <input id="QbitUsername" is="emby-input" type="text" placeholder="">
+        <div class="fieldDescription">Leave blank only if your Web UI allows trusted local access.</div>
+      </div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="QbitPassword">qBittorrent password</label>
+        <input id="QbitPassword" is="emby-input" type="password" placeholder="" autocomplete="new-password">
+        <div class="fieldDescription">Saved in Jellyfin's plugin configuration; protect server configuration backups.</div>
+      </div>
+      <div class="textareaContainer">
+        <label class="inputLabel inputLabelUnfocused" for="DownloadDirectories">Allowed download directories</label>
+        <textarea id="DownloadDirectories" is="emby-textarea" rows="4" placeholder="/path/to/downloads"></textarea>
+        <div class="fieldDescription">One absolute directory per line, using paths visible to Jellyfin. Only these directories are intercepted.</div>
+      </div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="QbitPathPrefix">qBittorrent path prefix (optional)</label>
+        <input id="QbitPathPrefix" is="emby-input" type="text" placeholder="">
+        <div class="fieldDescription">Set both prefixes if the same files are mounted at different paths.</div>
+      </div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="JellyfinPathPrefix">Jellyfin path prefix (optional)</label>
+        <input id="JellyfinPathPrefix" is="emby-input" type="text" placeholder="">
+        <div class="fieldDescription">Leave both prefixes blank if the paths already match.</div>
+      </div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="StreamPort">Internal loopback port</label>
+        <input id="StreamPort" is="emby-input" type="number" placeholder="" min="1025" max="65535" step="1" required>
+        <div class="fieldDescription">No Docker port publication needed.</div>
+      </div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="PieceWaitSeconds">Missing-piece wait (seconds)</label>
+        <input id="PieceWaitSeconds" is="emby-input" type="number" placeholder="" min="5" max="600" step="1" required>
+        <div class="fieldDescription">Maximum wait for a missing torrent piece.</div>
+      </div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="ApiTimeoutSeconds">qBittorrent API timeout (seconds)</label>
+        <input id="ApiTimeoutSeconds" is="emby-input" type="number" placeholder="" min="2" max="120" step="1" required>
+        <div class="fieldDescription">Maximum duration of an individual API request.</div>
+      </div>
+      <p id="TorrentStreamStatus" role="status"></p>
+      <button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button>
+    </form>
+  </div></div>
+  <script>
+    (function () {
+      var page = document.querySelector('#TorrentStreamConfigPage');
+      var form = page.querySelector('#TorrentStreamConfigForm');
+      var pluginId = '5dcae3fc-a348-4d02-815d-303912fdb1a6';
+      var defaults = { QbitUrl: '', QbitUsername: '', QbitPassword: '', DownloadDirectories: '', QbitPathPrefix: '', JellyfinPathPrefix: '', StreamPort: 8766, PieceWaitSeconds: 120, ApiTimeoutSeconds: 10 };
+      var status = page.querySelector('#TorrentStreamStatus');
+      var save = form.querySelector('button[type=submit]');
+      var loaded = false;
+      function field(key) { return page.querySelector('#' + key); }
+      function showError(message) { status.textContent = message; }
+      page.addEventListener('pageshow', async function () {
+        loaded = false; save.disabled = true; status.textContent = '';
+        Dashboard.showLoadingMsg();
+        try {
+          var config = await ApiClient.getPluginConfiguration(pluginId);
+          field('Enabled').checked = config.Enabled === true;
+          Object.keys(defaults).forEach(function (key) { field(key).value = config[key] == null ? defaults[key] : config[key]; });
+          loaded = true; save.disabled = false;
+        } catch (error) { showError('Could not load plugin settings.'); }
+        finally { Dashboard.hideLoadingMsg(); }
+      });
+      form.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        if (!loaded || !form.reportValidity()) return;
+        status.textContent = '';
+        var enabled = field('Enabled').checked;
+        var url = field('QbitUrl').value.trim();
+        if (enabled) {
+          try { var parsed = new URL(url); if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error(); }
+          catch (error) { showError('Enter a valid HTTP(S) qBittorrent URL without embedded credentials, query or fragment.'); return; }
+          if (!field('DownloadDirectories').value.trim()) { showError('Enter at least one download directory.'); return; }
+          if (Boolean(field('QbitPathPrefix').value.trim()) !== Boolean(field('JellyfinPathPrefix').value.trim())) { showError('Set both mapping prefixes or leave both blank.'); return; }
+        }
+        save.disabled = true; Dashboard.showLoadingMsg();
+        try {
+          var config = await ApiClient.getPluginConfiguration(pluginId);
+          config.Enabled = enabled;
+          Object.keys(defaults).forEach(function (key) {
+            config[key] = typeof defaults[key] === 'number' ? Number(field(key).value) : field(key).value;
+          });
+          config.QbitUrl = url;
+          var result = await ApiClient.updatePluginConfiguration(pluginId, config);
+          Dashboard.processPluginConfigurationUpdateResult(result);
+          status.textContent = 'Saved. Restart Jellyfin to apply the settings.';
+        } catch (error) { showError('Could not save plugin settings.'); }
+        finally { Dashboard.hideLoadingMsg(); save.disabled = false; }
+      });
+    })();
+  </script>
+</div>
+</body>
+</html>
