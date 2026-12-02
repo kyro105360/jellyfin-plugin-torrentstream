@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 namespace Jellyfin.Plugin.TorrentStream;
@@ -12,6 +13,7 @@ public sealed class Qbit : IDisposable
     private string _base = "";
     private string _username = "";
     private string _password = "";
+    private bool _useApiKey;
     private string[] _roots = [];
     private string _remotePrefix = "";
     private string _localPrefix = "";
@@ -42,6 +44,12 @@ public sealed class Qbit : IDisposable
         _base = uri.AbsoluteUri.TrimEnd('/');
         _username = config.QbitUsername ?? "";
         _password = config.QbitPassword ?? "";
+        var apiKey = (config.QbitApiKey ?? "").Trim();
+        _useApiKey = apiKey.Length > 0;
+        if (_useApiKey) {
+            if (apiKey.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))) throw new ArgumentException("Invalid qBittorrent API key format");
+            _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",apiKey);
+        }
         _http.Timeout = TimeSpan.FromSeconds(Math.Clamp(config.ApiTimeoutSeconds, 2, 120));
         _http.DefaultRequestHeaders.TryAddWithoutValidation("Origin", uri.GetLeftPart(UriPartial.Authority));
         _http.DefaultRequestHeaders.TryAddWithoutValidation("Referer", _base + "/");
@@ -89,6 +97,7 @@ public sealed class Qbit : IDisposable
         int generation = Volatile.Read(ref _sessionGeneration);
         using var first = await _http.GetAsync(uri, ct);
         if (first.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized) {
+            if (_useApiKey) throw new HttpRequestException("qBittorrent rejected API key authentication",null,first.StatusCode);
             await Authenticate(generation, ct);
             using var retry = await _http.GetAsync(uri, ct); retry.EnsureSuccessStatusCode();
             using var doc = JsonDocument.Parse(await retry.Content.ReadAsByteArrayAsync(ct)); return doc.RootElement.Clone();
