@@ -26,7 +26,7 @@ public sealed class Qbit : IDisposable
             || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length != 0
             || uri.Query.Length != 0 || uri.Fragment.Length != 0)
             throw new ArgumentException("Configure a valid qBittorrent HTTP(S) URL without credentials, query or fragment");
-        var roots = (config.DownloadDirectories ?? "").Split(['\r','\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var roots = (config.DownloadDirectories ?? "").Split(['\r','\n',';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (roots.Length == 0 || roots.Any(r => !Path.IsPathFullyQualified(r)))
             throw new ArgumentException("Configure at least one absolute Jellyfin download directory");
         _roots = roots.Select(Path.GetFullPath).Distinct(PathComparer).ToArray();

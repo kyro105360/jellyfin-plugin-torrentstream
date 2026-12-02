@@ -2,7 +2,7 @@
 <html lang="en">
 <head><meta charset="utf-8"><title>TorrentStream</title></head>
 <body>
-<div id="TorrentStreamConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-textarea">
+<div id="TorrentStreamConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
   <div data-role="content"><div class="content-primary">
     <h2>TorrentStream</h2>
     <p>Experimental piece-aware playback. Save settings and restart Jellyfin to apply them. Enable sequential downloading in qBittorrent separately.</p>
@@ -25,10 +25,10 @@
         <input id="QbitPassword" is="emby-input" type="password" placeholder="" autocomplete="new-password">
         <div class="fieldDescription">Saved in Jellyfin's plugin configuration; protect server configuration backups.</div>
       </div>
-      <div class="textareaContainer">
+      <div class="inputContainer">
         <label class="inputLabel inputLabelUnfocused" for="DownloadDirectories">Allowed download directories</label>
-        <textarea id="DownloadDirectories" is="emby-textarea" rows="4" placeholder="/path/to/downloads"></textarea>
-        <div class="fieldDescription">One absolute directory per line, using paths visible to Jellyfin. Only these directories are intercepted.</div>
+        <input id="DownloadDirectories" is="emby-input" type="text" placeholder="/downloads/movies; /downloads/tv">
+        <div class="fieldDescription">Separate absolute directories with semicolons (;). Use paths visible to Jellyfin. Only these directories are intercepted.</div>
       </div>
       <div class="inputContainer">
         <label class="inputLabel inputLabelUnfocused" for="QbitPathPrefix">qBittorrent path prefix (optional)</label>
@@ -69,6 +69,7 @@
       var save = form.querySelector('button[type=submit]');
       var loaded = false;
       function field(key) { return page.querySelector('#' + key); }
+      function normalizeDirectories(value) { return String(value || '').split(/[;\r\n]+/).map(function (path) { return path.trim(); }).filter(Boolean).join('; '); }
       function showError(message) { status.textContent = message; }
       page.addEventListener('pageshow', async function () {
         loaded = false; save.disabled = true; status.textContent = '';
@@ -77,6 +78,7 @@
           var config = await ApiClient.getPluginConfiguration(pluginId);
           field('Enabled').checked = config.Enabled === true;
           Object.keys(defaults).forEach(function (key) { field(key).value = config[key] == null ? defaults[key] : config[key]; });
+          field('DownloadDirectories').value = normalizeDirectories(config.DownloadDirectories);
           loaded = true; save.disabled = false;
         } catch (error) { showError('Could not load plugin settings.'); }
         finally { Dashboard.hideLoadingMsg(); }
@@ -90,7 +92,7 @@
         if (enabled) {
           try { var parsed = new URL(url); if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error(); }
           catch (error) { showError('Enter a valid HTTP(S) qBittorrent URL without embedded credentials, query or fragment.'); return; }
-          if (!field('DownloadDirectories').value.trim()) { showError('Enter at least one download directory.'); return; }
+          if (!normalizeDirectories(field('DownloadDirectories').value)) { showError('Enter at least one download directory.'); return; }
           if (Boolean(field('QbitPathPrefix').value.trim()) !== Boolean(field('JellyfinPathPrefix').value.trim())) { showError('Set both mapping prefixes or leave both blank.'); return; }
         }
         save.disabled = true; Dashboard.showLoadingMsg();
@@ -101,6 +103,7 @@
             config[key] = typeof defaults[key] === 'number' ? Number(field(key).value) : field(key).value;
           });
           config.QbitUrl = url;
+          config.DownloadDirectories = normalizeDirectories(field('DownloadDirectories').value);
           var result = await ApiClient.updatePluginConfiguration(pluginId, config);
           Dashboard.processPluginConfigurationUpdateResult(result);
           status.textContent = 'Saved. Restart Jellyfin to apply the settings.';
