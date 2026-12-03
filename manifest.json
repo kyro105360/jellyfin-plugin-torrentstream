@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.31.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.31.1/TorrentStream-0.1.31.1.zip",
+        "checksum": "9d10a1c15d9124bf348cd337bf84b56f",
+        "timestamp": "2026-12-03T22:07:06Z",
+        "changelog": "Allow Jellyfin to negotiate HLS for eligible incomplete torrents when remuxing is permitted and video transcoding is disabled. Restart Jellyfin."
+      },
+      {
         "version": "0.1.29.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.29.1/TorrentStream-0.1.29.1.zip",
