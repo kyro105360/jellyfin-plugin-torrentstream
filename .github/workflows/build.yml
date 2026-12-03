@@ -39,6 +39,8 @@ jobs:
             -p:Version="$VERSION" -p:AssemblyVersion="$VERSION" -p:FileVersion="$VERSION"
       - name: Run bridge regression tests
         run: dotnet run --project tests/BridgeRegression/BridgeRegression.csproj -c Release
+      - name: Test HLS negotiation policy
+        run: dotnet run --project tests/HlsRegression/HlsRegression.csproj -c Release
       - name: Package plugin
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -123,7 +125,7 @@ jobs:
               'sourceUrl': f'https://github.com/{repo}/releases/download/v{version}/{asset}',
               'checksum': hashlib.md5((Path('dist') / asset).read_bytes()).hexdigest(),
               'timestamp': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-              'changelog': 'Share short-lived verified piece maps and metadata across playback and readiness; optionally pre-cache active downloads sequentially. Smaller first write; no video caching. Restart Jellyfin.'
+              'changelog': 'Prefer client-advertised HLS for incomplete torrents, configurable; preserve normal playback and verified-piece bridge. Add HLS negotiation diagnostics. Restart Jellyfin.'
           }
           plugin['versions'] = [v for v in plugin['versions'] if v['version'] != version] + [entry]
           plugin['versions'].sort(key=lambda v: tuple(map(int, v['version'].split('.'))), reverse=True)
