@@ -74,10 +74,15 @@ public sealed class Bridge : BackgroundService
         _log.LogInformation("TorrentStream background cache warming enabled (one torrent at a time)");
         while (!ct.IsCancellationRequested)
         {
+            var delay = Math.Clamp(config.PreCacheIntervalSeconds, 1, 60);
             try { await Api.WarmOnce(config.AutoSequentialDownload, ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
-            catch (Exception ex) { _log.LogDebug("TorrentStream cache warm interrupted ({ErrorType})", ex.GetType().Name); }
-            await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(config.PreCacheIntervalSeconds, 1, 60)), ct);
+            catch (Exception ex) {
+                _log.LogDebug("TorrentStream cache warm interrupted ({ErrorType})", ex.GetType().Name);
+                // Back off background work only; playback remains free to retry.
+                delay = Math.Max(delay, 15);
+            }
+            await Task.Delay(TimeSpan.FromSeconds(delay), ct);
         }
     }
 
@@ -117,7 +122,7 @@ public sealed class Bridge : BackgroundService
             response.ContentLength=range.end-range.start+1;
             if(HttpMethods.IsHead(ctx.Request.Method)) return;
             await using var file=new FileStream(f.Path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,262144,FileOptions.Asynchronous|FileOptions.RandomAccess);
-            byte[] buffer=new byte[262144]; int[] states=[]; long polled=0; bool firstWrite=true; double waitMs=0;
+            byte[] buffer=new byte[262144]; byte[] states=[]; long polled=0; bool firstWrite=true; double waitMs=0;
             for(long pos=range.start;pos<=range.end;) {
                 ct.ThrowIfCancellationRequested();
                 int count=(int)Math.Min(firstWrite?65536:buffer.Length,Math.Min(range.end-pos+1,f.PieceSize-pos%f.PieceSize));
