@@ -125,6 +125,43 @@ await FilterTest("POST", true, "MediaInfo", true);
 await FilterTest("GET", true, "MediaInfo", false);
 await FilterTest("POST", false, "MediaInfo", false);
 await FilterTest("POST", true, "Other", false);
+
+// Jellyfin 12.4 clones the redirected source, then requires either remux or
+// video transcoding capability to choose the HLS profile. Only the existing
+// remux capability should be available during this action.
+async Task RemuxPlanningTest(bool previouslyAllowed)
+{
+    var source = Source("remux", "hevc");
+    source.Protocol = MediaProtocol.Http;
+    source.SupportsTranscoding = false;
+    source.SupportsDirectPlay = false;
+    source.SupportsDirectStream = false;
+    var resultSource = Source(source.Id, "hevc");
+    resultSource.Protocol = MediaProtocol.Http;
+    var http = new DefaultHttpContext();
+    http.Request.Method = "POST";
+    http.User = new ClaimsPrincipal(new ClaimsIdentity("test"));
+    var action = new ControllerActionDescriptor { ControllerName = "MediaInfo", ActionName = "GetPostedPlaybackInfo" };
+    var ctx = new ActionContext(http, new RouteData(), action, new ModelStateDictionary());
+    var filters = new List<IFilterMetadata>();
+    var args = new Dictionary<string, object?> { ["playbackInfoDto"] = new Jellyfin.Api.Models.MediaInfoDtos.PlaybackInfoDto { DeviceProfile = profile } };
+    var executing = new ActionExecutingContext(ctx, filters, args, new object());
+    await new HlsRequestFilter(NullLogger<HlsRequestFilter>.Instance).OnActionExecutionAsync(executing, () =>
+    {
+        var request = (HlsRequest)http.Items[HlsRequest.Key]!;
+        Check(request.Prefer([source], [source], previouslyAllowed ? [source] : []), "Expected HLS preference");
+        Check(!source.SupportsTranscoding && !source.SupportsDirectPlay, "Broadened video permissions");
+        Check(source.SupportsDirectStream == previouslyAllowed, "Remux planning did not reflect the original capability");
+        resultSource.SupportsDirectStream = source.SupportsDirectStream;
+        return Task.FromResult(new ActionExecutedContext(ctx, filters, new object())
+        {
+            Result = new ObjectResult(new PlaybackInfoResponse { MediaSources = [resultSource] })
+        });
+    });
+    Check(!source.SupportsDirectStream && !resultSource.SupportsDirectStream, "Remux planning leaked outside negotiation");
+}
+await RemuxPlanningTest(true);
+await RemuxPlanningTest(false);
 Console.WriteLine("PASS: HLS preference, codec support, completed/mixed sources, selected source, request scope and restoration");
 
 namespace Jellyfin.Api.Models.MediaInfoDtos

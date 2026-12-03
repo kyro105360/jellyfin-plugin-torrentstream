@@ -19,6 +19,7 @@ internal sealed class HlsRequest
     private readonly string? _selectedId;
     private readonly TranscodingProfile[] _original;
     private readonly HashSet<string> _eligibleIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<MediaSourceInfo> _remuxPlanning = [];
     private TranscodingProfile[] _hls = [];
     internal bool Applied { get; private set; }
     internal bool Considered { get; private set; }
@@ -33,7 +34,8 @@ internal sealed class HlsRequest
         _original = profile.TranscodingProfiles;
     }
 
-    internal bool Prefer(IReadOnlyList<MediaSourceInfo> sources, IReadOnlyList<MediaSourceInfo> redirected)
+    internal bool Prefer(IReadOnlyList<MediaSourceInfo> sources, IReadOnlyList<MediaSourceInfo> redirected,
+        IReadOnlyList<MediaSourceInfo>? remuxable = null)
     {
         if (Considered) return Applied;
         var selected = sources.Where(s => string.IsNullOrWhiteSpace(_selectedId)
@@ -69,7 +71,18 @@ internal sealed class HlsRequest
             .Where(p => p is not null && (!VideoStreaming(p) || hls.Contains(p))).ToArray();
         _hls = hls;
         foreach (var source in selected)
-            if (!string.IsNullOrWhiteSpace(source.Id)) _eligibleIds.Add(source.Id);
+        {
+            if (string.IsNullOrWhiteSpace(source.Id)) continue;
+            _eligibleIds.Add(source.Id);
+            if (remuxable?.Contains(source) != true) continue;
+
+            // Jellyfin 12.4 uses this flag to choose a transcode profile when
+            // video encoding is disabled, even though native direct stream is
+            // disabled in PlaybackInfo. Restore only the original remux ability
+            // for this negotiation. The HLS endpoint still enforces video copy.
+            _remuxPlanning.Add(source);
+            source.SupportsDirectStream = true;
+        }
         Applied = true;
         PreferenceReason = "applied";
         return true;
@@ -86,7 +99,22 @@ internal sealed class HlsRequest
         return HlsFallback.TryConvert(source, _hls, out reason);
     }
 
-    internal void Restore() => _profile.TranscodingProfiles = _original;
+    internal void HideRemuxPlanning(MediaSourceInfo source)
+    {
+        // Jellyfin clones the media source before negotiation.
+        if (source.Protocol == MediaProtocol.Http && _remuxPlanning.Any(s =>
+            string.Equals(s.Id, source.Id, StringComparison.OrdinalIgnoreCase)))
+        {
+            source.SupportsDirectStream = false;
+        }
+    }
+
+    internal void Restore()
+    {
+        foreach (var source in _remuxPlanning) source.SupportsDirectStream = false;
+        _remuxPlanning.Clear();
+        _profile.TranscodingProfiles = _original;
+    }
 }
 
 internal sealed class HlsRequestFilter(ILogger<HlsRequestFilter> log) : IAsyncActionFilter
@@ -137,6 +165,7 @@ internal sealed class HlsRequestFilter(ILogger<HlsRequestFilter> log) : IAsyncAc
                 // Report safe route categories and codec names, never raw URLs or access tokens.
                 if (executed.Result is ObjectResult { Value: PlaybackInfoResponse info })
                 {
+                    foreach (var source in info.MediaSources) request.HideRemuxPlanning(source);
                     var converted = 0;
                     if (executed.Exception is null)
                     {
