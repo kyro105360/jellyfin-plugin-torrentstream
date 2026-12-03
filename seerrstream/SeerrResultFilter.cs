@@ -27,17 +27,21 @@ internal sealed class SeerrResultFilter(IMovieLookup lookup, ILogger<SeerrResult
                 && file.ContentType.Contains("json", StringComparison.OrdinalIgnoreCase)
                 && !http.RequestAborted.IsCancellationRequested)
             {
-                var bytes = await ResponsePolicy.EnrichAsync(file.FileContents, tmdbId, () => lookup.Find(userId, tmdbId, http.RequestAborted));
-                if (bytes is not null)
+                var bytes = await ResponsePolicy.EnrichAsync(file.FileContents, tmdbId, () =>
                 {
-                    file.FileContents = bytes;
-                    // Original payload validators must not survive a rewrite.
+                    // A processing response can gain a playable ID on the
+                    // next poll even when the upstream payload hasn't changed.
                     file.EntityTag = null;
                     file.LastModified = null;
                     http.Response.Headers.Remove("ETag");
                     http.Response.Headers.Remove("Last-Modified");
-                    http.Response.ContentLength = null;
                     http.Response.Headers["Cache-Control"] = "private, no-store";
+                    return lookup.Find(userId, tmdbId, http.RequestAborted);
+                });
+                if (bytes is not null)
+                {
+                    file.FileContents = bytes;
+                    http.Response.ContentLength = null;
                     log.LogDebug("SeerrStream supplied a library ID for TMDB {TmdbId}", tmdbId);
                 }
             }

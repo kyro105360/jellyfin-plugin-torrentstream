@@ -121,7 +121,7 @@ jobs:
               'sourceUrl': f'https://github.com/{repo}/releases/download/seerrstream-v{version}/{asset}',
               'checksum': hashlib.md5((Path('dist-seerrstream') / asset).read_bytes()).hexdigest(),
               'timestamp': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-              'changelog': 'Require TorrentStream verified startup pieces (64 MiB default), MP4 tail, and cached readiness. No FFmpeg probes. Update both plugins.'
+              'changelog': 'Wait for indexed duration and video metadata before offering Play. Allow one local metadata retry for a startup-ready movie and keep processing responses fresh.'
           }
           plugin['versions'] = [v for v in plugin['versions'] if v['version'] != version] + [entry]
           plugin['versions'].sort(key=lambda v: tuple(map(int, v['version'].split('.'))), reverse=True)
