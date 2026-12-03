@@ -18,6 +18,8 @@ internal sealed class HlsRequest
     private readonly DeviceProfile _profile;
     private readonly string? _selectedId;
     private readonly TranscodingProfile[] _original;
+    private readonly HashSet<string> _eligibleIds = new(StringComparer.OrdinalIgnoreCase);
+    private TranscodingProfile[] _hls = [];
     internal bool Applied { get; private set; }
     internal bool Considered { get; private set; }
 
@@ -62,9 +64,16 @@ internal sealed class HlsRequest
         // Jellyfin still enforces codec constraints, bitrate and user permissions.
         _profile.TranscodingProfiles = _original
             .Where(p => p is not null && (!VideoStreaming(p) || hls.Contains(p))).ToArray();
+        _hls = hls;
+        foreach (var source in selected)
+            if (!string.IsNullOrWhiteSpace(source.Id)) _eligibleIds.Add(source.Id);
         Applied = true;
         return true;
     }
+
+    internal bool ConvertProgressive(MediaSourceInfo source) => Applied
+        && !string.IsNullOrWhiteSpace(source.Id) && _eligibleIds.Contains(source.Id)
+        && source.Protocol == MediaProtocol.Http && HlsFallback.TryConvert(source, _hls);
 
     internal void Restore() => _profile.TranscodingProfiles = _original;
 }
@@ -117,12 +126,21 @@ internal sealed class HlsRequestFilter(ILogger<HlsRequestFilter> log) : IAsyncAc
                 // Log only the protocol, never the URL or access token.
                 if (executed.Result is ObjectResult { Value: PlaybackInfoResponse info })
                 {
+                    var converted = 0;
+                    if (executed.Exception is null && request.Applied)
+                    {
+                        foreach (var source in info.MediaSources)
+                        {
+                            try { if (request.ConvertProgressive(source)) converted++; }
+                            catch (Exception ex) { log.LogDebug("TorrentStream HLS fallback skipped ({ErrorType})", ex.GetType().Name); }
+                        }
+                    }
                     var protocols = info.MediaSources.Select(s =>
                         string.IsNullOrWhiteSpace(s.TranscodingUrl) ? "none"
                         : s.TranscodingUrl.Split('?')[0].EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase)
                             ? "hls" : "progressive");
-                    log.LogInformation("TorrentStream HLS negotiation: preferred={Preferred}; output={Output}",
-                        request.Applied, string.Join(",", protocols));
+                    log.LogInformation("TorrentStream HLS negotiation: preferred={Preferred}; output={Output}; converted={Converted}",
+                        request.Applied, string.Join(",", protocols), converted);
                 }
                 else
                     log.LogInformation("TorrentStream HLS negotiation: preferred={Preferred}; output not available", request.Applied);
