@@ -11,6 +11,8 @@ using System.Runtime.ExceptionServices;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.MediaInfo;
 using Microsoft.Extensions.Logging;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 
 namespace Jellyfin.Plugin.TorrentStream;
 
@@ -31,6 +33,7 @@ public sealed class Config : BasePluginConfiguration
     public bool PreCacheDownloads { get; set; } = true;
     public bool AutoSequentialDownload { get; set; } = true;
     public int PreCacheIntervalSeconds { get; set; } = 2;
+    public bool PreferHls { get; set; } = true;
 }
 public sealed class Plugin : BasePlugin<Config>, IHasWebPages
 {
@@ -49,6 +52,9 @@ public sealed class Registration : IPluginServiceRegistrator
         var old = services.LastOrDefault(x => x.ServiceType == typeof(IMediaSourceManager));
         // Only decorate the expected registration. Never replace a third-party decorator.
         if (old?.ImplementationType?.FullName != "Emby.Server.Implementations.Library.MediaSourceManager") return;
+        services.AddHttpContextAccessor();
+        services.AddScoped<HlsRequestFilter>();
+        services.Configure<MvcOptions>(options => options.Filters.AddService<HlsRequestFilter>());
         services.AddSingleton<Qbit>();
         services.AddSingleton<Bridge>();
         services.AddHostedService<Bridge>(sp => sp.GetRequiredService<Bridge>());
@@ -60,7 +66,7 @@ public sealed class Registration : IPluginServiceRegistrator
         services.AddSingleton<IMediaSourceManager>(sp => {
             var original = (IMediaSourceManager)ActivatorUtilities.CreateInstance(sp, old.ImplementationType!);
             var proxy = DispatchProxy.Create<IMediaSourceManager, SourceProxy>();
-            ((SourceProxy)(object)proxy).Initialize(original, sp.GetRequiredService<Bridge>(), sp.GetRequiredService<ILogger<SourceProxy>>());
+            ((SourceProxy)(object)proxy).Initialize(original, sp.GetRequiredService<Bridge>(), sp.GetRequiredService<ILogger<SourceProxy>>(), sp.GetRequiredService<IHttpContextAccessor>());
             return proxy;
         });
     }
@@ -71,7 +77,8 @@ public class SourceProxy : DispatchProxy, IDisposable
     private IMediaSourceManager _inner = null!;
     private Bridge _bridge = null!;
     private ILogger _log = null!;
-    internal void Initialize(IMediaSourceManager inner, Bridge bridge, ILogger log) { _inner = inner; _bridge = bridge; _log = log; }
+    private IHttpContextAccessor _http = null!;
+    internal void Initialize(IMediaSourceManager inner, Bridge bridge, ILogger log, IHttpContextAccessor http) { _inner = inner; _bridge = bridge; _log = log; _http = http; }
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
         ArgumentNullException.ThrowIfNull(method);
@@ -89,15 +96,29 @@ public class SourceProxy : DispatchProxy, IDisposable
     }
     private async Task<IReadOnlyList<MediaSourceInfo>> RewriteList(Task<IReadOnlyList<MediaSourceInfo>> task, CancellationToken ct)
     {
-        var list = await task; foreach (var source in list) await Rewrite(source, ct); return list;
+        var list = await task;
+        var redirected = new List<MediaSourceInfo>();
+        foreach (var source in list)
+            if (await Rewrite(source, ct)) redirected.Add(source);
+        if (redirected.Count > 0 && Plugin.Instance?.Configuration.PreferHls == true
+            && _http.HttpContext?.Items.TryGetValue(HlsRequest.Key, out var value) == true
+            && value is HlsRequest preference)
+        {
+            try { preference.Prefer(list, redirected); }
+            catch (Exception ex) {
+                preference.Restore();
+                _log.LogDebug("TorrentStream HLS preference skipped ({ErrorType})", ex.GetType().Name);
+            }
+        }
+        return list;
     }
     private async Task<MediaSourceInfo> RewriteOne(Task<MediaSourceInfo> task, CancellationToken ct)
     {
         var source = await task; if (source is not null) await Rewrite(source, ct); return source!;
     }
-    private async Task Rewrite(MediaSourceInfo source, CancellationToken ct)
+    private async Task<bool> Rewrite(MediaSourceInfo source, CancellationToken ct)
     {
-        if (!_bridge.Ready || source.Protocol != MediaProtocol.File || !_bridge.Api.InScope(source.Path)) return;
+        if (!_bridge.Ready || source.Protocol != MediaProtocol.File || !_bridge.Api.InScope(source.Path)) return false;
         TorrentFile? file;
         try {
             file = await _bridge.Api.Resolve(source.Path, ct);
@@ -107,16 +128,17 @@ public class SourceProxy : DispatchProxy, IDisposable
             // qBittorrent is optional for normal library playback. No source changes have been made.
             // A download whose status is unknown is left to Jellyfin, not advertised as piece-safe.
             _log.LogWarning("TorrentStream could not verify torrent status ({ErrorType}, HTTP {Status}); leaving normal playback unchanged", ex.GetType().Name, (ex as HttpRequestException)?.StatusCode);
-            return;
+            return false;
         }
-        if (file is null || file.Complete) return;
-        if (!_bridge.Ready) return;
+        if (file is null || file.Complete) return false;
+        if (!_bridge.Ready) return false;
         var url = _bridge.Url(file);
         source.Path = url; source.Protocol = MediaProtocol.Http;
         source.EncoderPath = url; source.EncoderProtocol = MediaProtocol.Http;
         source.SupportsDirectPlay = false; source.SupportsDirectStream = false;
         source.SupportsProbing = false; source.Size = file.Size;
         _log.LogInformation("TorrentStream redirected incomplete torrent {Hash}/{Index}", file.Hash, file.Index);
+        return true;
     }
     public void Dispose() { if (_inner is IDisposable disposable) disposable.Dispose(); }
 }
