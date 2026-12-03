@@ -8,5 +8,6 @@
     <Compile Include="../../Bridge.cs" Link="Bridge.cs" />
     <Compile Include="../../Qbit.cs" Link="Qbit.cs" />
     <Compile Include="../../Readiness.cs" Link="Readiness.cs" />
+    <Compile Include="../../SnapshotCache.cs" Link="SnapshotCache.cs" />
   </ItemGroup>
 </Project>
