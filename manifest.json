@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.29.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.29.1/TorrentStream-0.1.29.1.zip",
+        "checksum": "f29d48c2dc65c26185d64fded4aa50e1",
+        "timestamp": "2026-12-03T21:09:44Z",
+        "changelog": "Add safe HLS negotiation rejection diagnostics: exact guard, route shape, negotiated codecs and advertised profiles. No playback policy change. Restart Jellyfin."
+      },
+      {
         "version": "0.1.27.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.27.1/TorrentStream-0.1.27.1.zip",
