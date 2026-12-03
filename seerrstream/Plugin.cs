@@ -22,6 +22,7 @@ public sealed class Registration : IPluginServiceRegistrator
 {
     public void RegisterServices(IServiceCollection services, IServerApplicationHost host)
     {
+        services.AddSingleton<MetadataRepair>();
         services.AddScoped<IMovieLookup, MovieLookup>();
         services.AddScoped<SeerrResultFilter>();
         services.Configure<MvcOptions>(options => options.Filters.AddService<SeerrResultFilter>());

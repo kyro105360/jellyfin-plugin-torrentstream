@@ -53,7 +53,11 @@ async Task RunFilter(byte[] original, bool authenticated = true, int status = 20
     var routes = new RouteData();
     routes.Values["path"] = path;
     var ctx = new ActionContext(http, routes, descriptor, new ModelStateDictionary());
-    var file = new FileContentResult(original, contentType);
+    var file = new FileContentResult(original, contentType)
+    {
+        EntityTag = new Microsoft.Net.Http.Headers.EntityTagHeaderValue("\"original\""),
+        LastModified = DateTimeOffset.UnixEpoch,
+    };
     var filters = new List<IFilterMetadata>();
     var executing = new ResultExecutingContext(ctx, filters, file, new object());
     var calls = 0;
@@ -72,6 +76,15 @@ async Task RunFilter(byte[] original, bool authenticated = true, int status = 20
         return Task.FromResult(new ResultExecutedContext(ctx, filters, file, new object()));
     });
     Check(nextCalls == 1, "Result pipeline not executed exactly once");
+    if (calls == 1)
+    {
+        Check(http.Response.Headers.CacheControl.ToString() == "private, no-store", "Processing response can be cached");
+        Check(file.EntityTag is null && file.LastModified is null, "Processing response still has cache validators");
+    }
+    else
+    {
+        Check(file.EntityTag is not null && file.LastModified.HasValue, "Unrelated response lost cache validators");
+    }
     if (enrich)
     {
         Check(calls == 1 && !original.SequenceEqual(file.FileContents), "Expected response enrichment");
@@ -89,6 +102,7 @@ await RunFilter(processing, action: "ProxyPost");
 await RunFilter(processing, contentType: "text/html");
 await RunFilter(processing, fails: true);
 await RunFilter(processing, match: false);
+await RunFilter(Body("""{"status":5,"jellyfinMediaId":"existing"}"""));
 await RunFilter(Encoding.UTF8.GetBytes("{not json"));
 Console.WriteLine("SeerrStream response regression tests passed.");
 
