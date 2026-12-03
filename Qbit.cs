@@ -11,7 +11,7 @@ public sealed class Qbit : IDisposable
     private readonly SnapshotCache<Dictionary<string, JsonElement>> _inventory = new(1);
     private readonly SnapshotCache<JsonElement> _files = new(128);
     private readonly SnapshotCache<long> _pieceSizes = new(128);
-    private readonly SnapshotCache<int[]> _pieces = new(128, a => a.Length <= 262144);
+    private readonly SnapshotCache<byte[]> _pieces = new(128, a => a.Length <= 262144);
     private Dictionary<string, JsonElement> _lastInventory = new(StringComparer.OrdinalIgnoreCase);
     private static readonly TimeSpan InventoryLifetime = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan FilesLifetime = TimeSpan.FromSeconds(10);
@@ -178,13 +178,13 @@ public sealed class Qbit : IDisposable
         _pieceSizes.Get(hash, TimeSpan.FromMinutes(10), async token =>
             (await Get("torrents/properties", "?hash="+hash, token)).GetProperty("piece_size").GetInt64(), ct);
 
-    public async Task<int[]> States(string hash, CancellationToken ct, bool waiting = false) {
+    public async Task<byte[]> States(string hash, CancellationToken ct, bool waiting = false) {
         if (!ValidHash(hash)) throw new ArgumentException("Invalid hash");
         var inventory = await Inventory(ct);
         if (!inventory.TryGetValue(hash, out var info)) throw new FileNotFoundException("Torrent missing");
         if (Unavailable(info)) return [];
         return await _pieces.Get(hash, waiting ? MissingPieceLifetime : PieceLifetime, async token =>
-            (await Get("torrents/pieceStates", "?hash="+hash, token)).EnumerateArray().Select(x=>x.GetInt32()).ToArray(), ct);
+            (await Get("torrents/pieceStates", "?hash="+hash, token)).EnumerateArray().Select(x=>x.GetByte()).ToArray(), ct);
     }
 
     // Warm metadata and piece maps sequentially, one scoped active torrent at a time.
