@@ -21,7 +21,8 @@ internal sealed class SnapshotCache<T> : IDisposable
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.OrdinalIgnoreCase);
     private readonly int _limit;
     private bool _disposed;
-    public SnapshotCache(int limit) => _limit = limit;
+    private readonly Func<T, bool>? _cacheable;
+    public SnapshotCache(int limit, Func<T, bool>? cacheable = null) { _limit = limit; _cacheable = cacheable; }
 
     public async Task<T> Get(string key, TimeSpan lifetime, Func<CancellationToken, Task<T>> fetch, CancellationToken ct)
     {
@@ -64,9 +65,11 @@ internal sealed class SnapshotCache<T> : IDisposable
                 {
                     if (entry.Generation != generation)
                         throw new IOException("Torrent snapshot invalidated during refresh");
-                    entry.Value = value;
-                    entry.At = Stopwatch.GetTimestamp();
-                    entry.HasValue = true;
+                    if (_cacheable is null || _cacheable(value)) {
+                        entry.Value = value;
+                        entry.At = Stopwatch.GetTimestamp();
+                        entry.HasValue = true;
+                    }
                 }
                 return value;
             }
