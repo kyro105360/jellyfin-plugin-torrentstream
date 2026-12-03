@@ -62,6 +62,8 @@ public sealed class Registration : IPluginServiceRegistrator
             sp.GetRequiredService<ILogger<Readiness>>(), Plugin.Instance?.Configuration.StartupBufferMiB ?? 64));
         services.AddKeyedSingleton<Func<string, CancellationToken, Task<bool>>>(Readiness.ServiceKey,
             (sp, _) => sp.GetRequiredService<Readiness>().CheckAsync);
+        services.AddKeyedSingleton<Func<string, CancellationToken, Task<(bool Incomplete, bool Ready)>>>(
+            Readiness.IncompleteServiceKey, (sp, _) => sp.GetRequiredService<Readiness>().CheckIncompleteAsync);
         services.Remove(old);
         services.AddSingleton<IMediaSourceManager>(sp => {
             var original = (IMediaSourceManager)ActivatorUtilities.CreateInstance(sp, old.ImplementationType!);

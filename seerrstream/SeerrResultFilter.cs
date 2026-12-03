@@ -5,7 +5,11 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.SeerrStream;
 
-internal interface IMovieLookup { Task<Guid?> Find(Guid userId, int tmdbId, CancellationToken ct); }
+internal interface IMovieLookup
+{
+    Task<Guid?> Find(Guid userId, int tmdbId, CancellationToken ct);
+    Task<bool> HoldExisting(Guid userId, int tmdbId, Guid itemId, CancellationToken ct);
+}
 
 internal sealed class SeerrResultFilter(IMovieLookup lookup, ILogger<SeerrResultFilter> log) : IAsyncResultFilter
 {
@@ -27,22 +31,27 @@ internal sealed class SeerrResultFilter(IMovieLookup lookup, ILogger<SeerrResult
                 && file.ContentType.Contains("json", StringComparison.OrdinalIgnoreCase)
                 && !http.RequestAborted.IsCancellationRequested)
             {
-                var bytes = await ResponsePolicy.EnrichAsync(file.FileContents, tmdbId, () =>
+                void NoStore()
                 {
-                    // A processing response can gain a playable ID on the
-                    // next poll even when the upstream payload hasn't changed.
                     file.EntityTag = null;
                     file.LastModified = null;
                     http.Response.Headers.Remove("ETag");
                     http.Response.Headers.Remove("Last-Modified");
                     http.Response.Headers["Cache-Control"] = "private, no-store";
+                }
+
+                var bytes = await ResponsePolicy.EnrichAsync(file.FileContents, tmdbId, () =>
+                {
+                    // Processing may gain a playable ID on the next poll.
+                    NoStore();
                     return lookup.Find(userId, tmdbId, http.RequestAborted);
-                });
+                }, itemId => lookup.HoldExisting(userId, tmdbId, itemId, http.RequestAborted));
                 if (bytes is not null)
                 {
+                    NoStore();
                     file.FileContents = bytes;
                     http.Response.ContentLength = null;
-                    log.LogDebug("SeerrStream supplied a library ID for TMDB {TmdbId}", tmdbId);
+                    log.LogDebug("SeerrStream updated Play availability for TMDB {TmdbId}", tmdbId);
                 }
             }
         }
