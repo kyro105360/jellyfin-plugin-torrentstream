@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.14.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/seerrstream-v0.1.14.1/SeerrStream-0.1.14.1.zip",
+        "checksum": "f4fcd96f709abe144e1d3d6432dedd0f",
+        "timestamp": "2026-12-03T23:54:11Z",
+        "changelog": "Offer Play once verified startup pieces are ready, while Jellyfin fills in missing duration and codec metadata. Restart Jellyfin."
+      },
+      {
         "version": "0.1.12.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/seerrstream-v0.1.12.1/SeerrStream-0.1.12.1.zip",
