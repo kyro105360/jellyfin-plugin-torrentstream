@@ -24,7 +24,7 @@ internal sealed class Readiness
         _bridge = bridge;
         _log = log;
         _startupBytes = Math.Clamp(bufferMiB, 1, 1024) * MiB;
-        _cacheLifetime = cacheLifetime ?? TimeSpan.FromSeconds(30);
+        _cacheLifetime = cacheLifetime ?? TimeSpan.FromSeconds(2);
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         _cache = new(comparer);
         _inFlight = new(comparer);
