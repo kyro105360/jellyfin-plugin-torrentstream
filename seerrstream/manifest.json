@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.4.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/seerrstream-v0.1.4.1/SeerrStream-0.1.4.1.zip",
+        "checksum": "9f2576e9abd94bde1c5e5d9527106d4d",
+        "timestamp": "2026-12-03T04:17:19Z",
+        "changelog": "Require TorrentStream verified startup pieces (64 MiB default), MP4 tail, and cached readiness. No FFmpeg probes. Update both plugins."
+      },
+      {
         "version": "0.1.2.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/seerrstream-v0.1.2.1/SeerrStream-0.1.2.1.zip",
