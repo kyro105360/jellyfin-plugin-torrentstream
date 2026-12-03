@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.12.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/seerrstream-v0.1.12.1/SeerrStream-0.1.12.1.zip",
+        "checksum": "d397902e27488185518c0d78d3022cae",
+        "timestamp": "2026-12-03T23:14:29Z",
+        "changelog": "Let Jellyfin search for configured subtitle languages when retrying an early failed movie probe. Restart Jellyfin."
+      },
+      {
         "version": "0.1.10.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/seerrstream-v0.1.10.1/SeerrStream-0.1.10.1.zip",
