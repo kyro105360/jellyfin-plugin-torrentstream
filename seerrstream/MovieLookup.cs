@@ -2,12 +2,13 @@ using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using System.Globalization;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.SeerrStream;
 
-internal sealed class MovieLookup(ILibraryManager library, IUserManager users) : IMovieLookup
+internal sealed class MovieLookup(ILibraryManager library, IUserManager users, IServiceProvider services) : IMovieLookup
 {
-    public Guid? Find(Guid userId, int tmdbId)
+    public async Task<Guid?> Find(Guid userId, int tmdbId, CancellationToken ct)
     {
         var user = users.GetUserById(userId);
         if (user is null) return null;
@@ -26,7 +27,12 @@ internal sealed class MovieLookup(ILibraryManager library, IUserManager users) :
                 && item.ProviderIds.TryGetValue("Tmdb", out var providerId)
                 && providerId == id && !string.IsNullOrWhiteSpace(item.Path)
                 && File.Exists(item.Path))
-            .Select(item => item.Id).Distinct().Take(2).ToArray();
-        return matches.Length == 1 ? matches[0] : null;
+            .DistinctBy(item => item.Id).Take(2).ToArray();
+        if (matches.Length != 1 || ct.IsCancellationRequested) return null;
+        // Optional, versioned contract using only framework types: no DLL dependency
+        // or duplicate qBittorrent credentials. Old/missing TorrentStream fails closed.
+        var readiness = services.GetKeyedService<Func<string, CancellationToken, Task<bool>>>("TorrentStream.Readiness.v1");
+        return readiness is not null && await readiness(matches[0].Path!, ct)
+            ? matches[0].Id : null;
     }
 }
