@@ -107,12 +107,12 @@ try {
     await Task.Delay(2100);
     var beforeShared = Volatile.Read(ref statesCalls);
     var maps = await Task.WhenAll(Enumerable.Range(0,12).Select(_=>api.States(hash,default)));
-    Check(maps.All(m=>m.SequenceEqual(new[]{2,0,2})) && statesCalls==beforeShared+1,"Concurrent piece requests were not deduplicated");
+    Check(maps.All(m=>m.SequenceEqual(new byte[]{2,0,2})) && statesCalls==beforeShared+1,"Concurrent piece requests were not deduplicated");
     Check(!await fresh.CheckAsync(path + ".missing", default), "Missing file allowed");
 
     const long mib = Readiness.MiB;
     var sample = new TorrentFile(hash, 0, "movie.mkv", 100*mib, 0, 99, mib, true, false);
-    var pieceStates = Enumerable.Repeat(2, 64).Concat(new int[36]).ToArray();
+    var pieceStates = Enumerable.Repeat((byte)2, 64).Concat(new byte[36]).ToArray();
     Check(Readiness.EnoughPieces(sample, pieceStates, 64*mib, sample.Size), "64 contiguous MiB should pass");
     pieceStates[0] = 0;
     Check(!Readiness.EnoughPieces(sample, pieceStates, 64*mib, sample.Size), "Missing header piece passed");
@@ -124,7 +124,7 @@ try {
     Check(!Readiness.EnoughPieces(sample with { Checking = true }, pieceStates, 64*mib, sample.Size), "Checking torrent passed");
     var mp4 = sample with { Path = "movie.mp4" };
     Check(!Readiness.EnoughPieces(mp4, pieceStates, 64*mib, sample.Size), "MP4 missing tail passed");
-    Array.Fill(pieceStates, 2, 96, 4);
+    Array.Fill(pieceStates, (byte)2, 96, 4);
     Check(Readiness.EnoughPieces(mp4, pieceStates, 64*mib, sample.Size), "MP4 with verified tail rejected");
     string url=bridge.Url(torrent!);
     Check(loginCount==0,"Bearer authentication must skip cookie login");
@@ -193,7 +193,7 @@ try {
     }
     using(var legacy=new Qbit()) {
         legacy.Configure(new Config{QbitUrl=config.QbitUrl,QbitUsername="user",QbitPassword="pass",DownloadDirectories=root});
-        Check((await legacy.States(hash,default)).SequenceEqual(new[]{2,2,2}),"Legacy cookie authentication failed");
+        Check((await legacy.States(hash,default)).SequenceEqual(new byte[]{2,2,2}),"Legacy cookie authentication failed");
         await legacy.States(hash,default);
         Check(loginCount==1,"Legacy session was not reused");
     }
@@ -202,7 +202,7 @@ try {
     Check((await api.States(hash,default)).Length==0,"Rechecking torrent reused old verified pieces");
     Volatile.Write(ref checking,0);
     await Task.Delay(2100);
-    Check((await api.States(hash,default)).SequenceEqual(new[]{2,2,2}),"Fresh verified map not recovered");
+    Check((await api.States(hash,default)).SequenceEqual(new byte[]{2,2,2}),"Fresh verified map not recovered");
     Volatile.Write(ref removed,1);
     await Task.Delay(2100);
     try { await api.States(hash,default); throw new InvalidOperationException("Removed torrent reused cache"); }
