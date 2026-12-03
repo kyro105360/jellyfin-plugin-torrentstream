@@ -73,13 +73,22 @@ Check(!fallbackRequest.ConvertProgressive(incomplete), "Already-HLS route change
 complete.TranscodingUrl = progressiveUrl;
 Check(!fallbackRequest.ConvertProgressive(complete), "Unselected completed source changed");
 incomplete.TranscodingUrl = progressiveUrl.Replace("AudioCodec=aac","AudioCodec=flac");
-Check(!fallbackRequest.ConvertProgressive(incomplete), "Unsupported audio codec changed");
+Check(!fallbackRequest.ConvertProgressive(incomplete, out var mismatchReason) && mismatchReason == "no-matching-hls-codec-profile", "Unsupported audio codec changed or incorrect rejection reason");
+var diagnostic = HlsFallback.Describe(incomplete);
+Check(diagnostic.Contains("sourceVideo=hevc; video=hevc; audio=flac") && diagnostic.Contains("relative/videos/guid/stream.mkv"), "Missing safe codec or route diagnostics");
+Check(!diagnostic.Contains("test%2Btoken") && !diagnostic.Contains("test+token") && !diagnostic.Contains(itemId) && !diagnostic.Contains("ApiKey"), "Diagnostic leaked URL data");
+Check(HlsFallback.DescribeProfiles([hls, other]) == "mp4:v=hevc,h264:a=aac | ts:v=h264:a=aac", "Missing advertised profile diagnostics");
+Check(HlsFallback.SafeCodecs("hevc,secret-token") == "hevc,other", "Unrecognized codec not redacted");
 incomplete.TranscodingUrl = progressiveUrl + "&SubtitleMethod=Embed";
-Check(!fallbackRequest.ConvertProgressive(incomplete), "Embedded subtitle route changed");
+Check(!fallbackRequest.ConvertProgressive(incomplete, out var subtitleReason) && subtitleReason == "embedded-subtitles", "Embedded subtitle route changed or incorrect reason");
 incomplete.TranscodingUrl = progressiveUrl + "&Static=true";
-Check(!fallbackRequest.ConvertProgressive(incomplete), "Static route changed");
+Check(!fallbackRequest.ConvertProgressive(incomplete, out var staticReason) && staticReason == "static-stream", "Static route changed or incorrect reason");
 incomplete.TranscodingUrl = progressiveUrl.Replace("MediaSourceId=incomplete","MediaSourceId=other");
-Check(!fallbackRequest.ConvertProgressive(incomplete), "Wrong media source changed");
+Check(!fallbackRequest.ConvertProgressive(incomplete, out var sourceReason) && sourceReason == "source-id-mismatch", "Wrong media source changed or incorrect reason");
+incomplete.TranscodingUrl = progressiveUrl + "&VideoCodec=hevc";
+Check(!fallbackRequest.ConvertProgressive(incomplete, out var duplicateReason) && duplicateReason == "duplicate-query-value", "Duplicate query accepted or incorrect reason");
+incomplete.TranscodingUrl = progressiveUrl.Replace("/videos/", "/base/videos/");
+Check(!fallbackRequest.ConvertProgressive(incomplete, out var routeReason) && routeReason == "unexpected-progressive-route", "Unexpected route accepted or incorrect reason");
 incomplete.TranscodingUrl = null;
 fallbackRequest.Restore();
 

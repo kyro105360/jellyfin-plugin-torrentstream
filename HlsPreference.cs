@@ -22,6 +22,9 @@ internal sealed class HlsRequest
     private TranscodingProfile[] _hls = [];
     internal bool Applied { get; private set; }
     internal bool Considered { get; private set; }
+    internal string PreferenceReason { get; private set; } = "not-considered";
+    internal string AdvertisedProfiles => HlsFallback.DescribeProfiles(_original ?? []);
+    internal string EligibleProfiles => HlsFallback.DescribeProfiles(_hls);
 
     internal HlsRequest(DeviceProfile profile, string? selectedId)
     {
@@ -40,8 +43,8 @@ internal sealed class HlsRequest
         if (selected.Length == 0 || selected.Any(s => !redirected.Contains(s))) return false;
         Considered = true;
         var codecs = selected.Select(s => s.VideoStream?.Codec).ToArray();
-        if (codecs.Any(string.IsNullOrWhiteSpace)) return false;
-        if (_original is null || _original.Length == 0) return false;
+        if (codecs.Any(string.IsNullOrWhiteSpace)) { PreferenceReason = "missing-source-video-codec"; return false; }
+        if (_original is null || _original.Length == 0) { PreferenceReason = "no-transcoding-profiles"; return false; }
 
         static bool VideoStreaming(TranscodingProfile p) =>
             p.Type == DlnaProfileType.Video && p.Context == EncodingContext.Streaming;
@@ -56,7 +59,7 @@ internal sealed class HlsRequest
                 || string.Equals(p.Container, "mp4", StringComparison.OrdinalIgnoreCase))
             && !string.IsNullOrWhiteSpace(p.AudioCodec)
             && codecs.All(codec => Advertises(p, codec))).ToArray();
-        if (hls.Length == 0) return false;
+        if (hls.Length == 0) { PreferenceReason = "no-hls-profile-for-source-codec"; return false; }
 
         // Jellyfin ranks profiles by codec compatibility, not just list order.
         // Restrict video streaming to advertised HLS profiles containing the
@@ -68,12 +71,20 @@ internal sealed class HlsRequest
         foreach (var source in selected)
             if (!string.IsNullOrWhiteSpace(source.Id)) _eligibleIds.Add(source.Id);
         Applied = true;
+        PreferenceReason = "applied";
         return true;
     }
 
-    internal bool ConvertProgressive(MediaSourceInfo source) => Applied
-        && !string.IsNullOrWhiteSpace(source.Id) && _eligibleIds.Contains(source.Id)
-        && source.Protocol == MediaProtocol.Http && HlsFallback.TryConvert(source, _hls);
+    internal bool ConvertProgressive(MediaSourceInfo source) => ConvertProgressive(source, out _);
+
+    internal bool ConvertProgressive(MediaSourceInfo source, out string reason)
+    {
+        if (!Applied) { reason = PreferenceReason; return false; }
+        if (string.IsNullOrWhiteSpace(source.Id) || !_eligibleIds.Contains(source.Id))
+        { reason = "source-not-eligible"; return false; }
+        if (source.Protocol != MediaProtocol.Http) { reason = "source-not-http"; return false; }
+        return HlsFallback.TryConvert(source, _hls, out reason);
+    }
 
     internal void Restore() => _profile.TranscodingProfiles = _original;
 }
@@ -123,16 +134,37 @@ internal sealed class HlsRequestFilter(ILogger<HlsRequestFilter> log) : IAsyncAc
             var executed = await next();
             if (request?.Considered == true)
             {
-                // Log only the protocol, never the URL or access token.
+                // Report safe route categories and codec names, never raw URLs or access tokens.
                 if (executed.Result is ObjectResult { Value: PlaybackInfoResponse info })
                 {
                     var converted = 0;
-                    if (executed.Exception is null && request.Applied)
+                    if (executed.Exception is null)
                     {
                         foreach (var source in info.MediaSources)
                         {
-                            try { if (request.ConvertProgressive(source)) converted++; }
-                            catch (Exception ex) { log.LogDebug("TorrentStream HLS fallback skipped ({ErrorType})", ex.GetType().Name); }
+                            try
+                            {
+                                var alreadyHls = !string.IsNullOrWhiteSpace(source.TranscodingUrl)
+                                    && source.TranscodingUrl.Split('?')[0].EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase);
+                                var reason = request.PreferenceReason;
+                                if (request.Applied && request.ConvertProgressive(source, out reason))
+                                {
+                                    converted++;
+                                    continue;
+                                }
+                                if (!alreadyHls)
+                                {
+                                    // Re-evaluating a skipped conversion is unnecessary; the out reason
+                                    // records the exact guard that prevented the first attempt.
+                                    log.LogInformation("TorrentStream HLS diagnostic: reason={Reason}; {Details}; advertisedHls={Advertised}; eligibleHls={Eligible}",
+                                        request.Applied ? reason : request.PreferenceReason,
+                                        HlsFallback.Describe(source), request.AdvertisedProfiles, request.EligibleProfiles);
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                log.LogInformation("TorrentStream HLS diagnostic: reason=exception; type={ErrorType}", ex.GetType().Name);
+                            }
                         }
                     }
                     var protocols = info.MediaSources.Select(s =>
