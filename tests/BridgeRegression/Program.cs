@@ -94,6 +94,7 @@ try {
     // Startup readiness uses real qBittorrent API metadata, never a media probe.
     var readiness = new Readiness(bridge, Microsoft.Extensions.Logging.Abstractions.NullLogger<Readiness>.Instance);
     Check(!await readiness.CheckAsync(path, default), "Missing middle piece must suppress readiness");
+    Check(await readiness.CheckIncompleteAsync(path, default) == (true, false), "Known incomplete file should be identified while waiting");
     var beforeCache = Volatile.Read(ref statesCalls);
     Check(!await readiness.CheckAsync(path, default) && statesCalls == beforeCache, "Negative result was not cached");
     Volatile.Write(ref middleReady, 1);
@@ -101,6 +102,7 @@ try {
     await Task.Delay(2100); // Shared piece map must be refreshed, not trusted indefinitely.
     var fresh = new Readiness(bridge, Microsoft.Extensions.Logging.Abstractions.NullLogger<Readiness>.Instance);
     Check(await fresh.CheckAsync(path, default), "All required pieces must allow readiness");
+    Check(await fresh.CheckIncompleteAsync(path, default) == (true, true), "Startup-ready incomplete file should retain its classification");
     beforeCache = Volatile.Read(ref statesCalls);
     Check(await fresh.CheckAsync(path, default) && statesCalls == beforeCache, "Positive result was not cached");
     Volatile.Write(ref middleReady, 0);
@@ -109,6 +111,7 @@ try {
     var maps = await Task.WhenAll(Enumerable.Range(0,12).Select(_=>api.States(hash,default)));
     Check(maps.All(m=>m.SequenceEqual(new byte[]{2,0,2})) && statesCalls==beforeShared+1,"Concurrent piece requests were not deduplicated");
     Check(!await fresh.CheckAsync(path + ".missing", default), "Missing file allowed");
+    Check(await fresh.CheckIncompleteAsync(path + ".missing", default) == (false, false), "Unknown file was classified as incomplete");
 
     const long mib = Readiness.MiB;
     var sample = new TorrentFile(hash, 0, "movie.mkv", 100*mib, 0, 99, mib, true, false);

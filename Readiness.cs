@@ -7,14 +7,17 @@ namespace Jellyfin.Plugin.TorrentStream;
 // starts FFmpeg, reads media bytes, or waits for a missing piece.
 internal sealed class Readiness
 {
+    private enum FileState { Unknown, Complete, IncompleteWaiting, IncompleteReady }
+
     private readonly Bridge _bridge;
     private readonly ILogger<Readiness> _log;
     private readonly long _startupBytes;
     private readonly TimeSpan _cacheLifetime;
     private readonly object _gate = new();
-    private readonly Dictionary<string, (bool Ready, long At)> _cache;
+    private readonly Dictionary<string, (FileState State, long At)> _cache;
     private readonly HashSet<string> _inFlight;
     internal const string ServiceKey = "TorrentStream.Readiness.v1";
+    internal const string IncompleteServiceKey = "TorrentStream.IncompleteReadiness.v1";
     internal const long MiB = 1024 * 1024;
     private const int MaxEntries = 256;
     private const int MaxConcurrent = 2;
@@ -30,36 +33,46 @@ internal sealed class Readiness
         _inFlight = new(comparer);
     }
 
-    public async Task<bool> CheckAsync(string path, CancellationToken cancellationToken)
+    public async Task<bool> CheckAsync(string path, CancellationToken cancellationToken) =>
+        await GetState(path, cancellationToken) is FileState.Complete or FileState.IncompleteReady;
+
+    public async Task<(bool Incomplete, bool Ready)> CheckIncompleteAsync(string path, CancellationToken cancellationToken)
     {
-        if (!_bridge.Ready || !_bridge.Api.InScope(path) || cancellationToken.IsCancellationRequested) return false;
+        var state = await GetState(path, cancellationToken);
+        return (state is FileState.IncompleteWaiting or FileState.IncompleteReady, state == FileState.IncompleteReady);
+    }
+
+    private async Task<FileState> GetState(string path, CancellationToken cancellationToken)
+    {
+        if (!_bridge.Ready || !_bridge.Api.InScope(path) || cancellationToken.IsCancellationRequested) return FileState.Unknown;
         path = Path.GetFullPath(path);
-        if (!File.Exists(path)) return false;
+        if (!File.Exists(path)) return FileState.Unknown;
         lock (_gate)
         {
             if (_cache.TryGetValue(path, out var entry) && Stopwatch.GetElapsedTime(entry.At) < _cacheLifetime)
-                return entry.Ready;
+                return entry.State;
             // Never queue or duplicate readiness lookups. Playback is independent.
-            if (_inFlight.Count >= MaxConcurrent || !_inFlight.Add(path)) return false;
+            if (_inFlight.Count >= MaxConcurrent || !_inFlight.Add(path)) return FileState.Unknown;
         }
-        bool ready = false;
+        var state = FileState.Unknown;
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(TimeSpan.FromSeconds(3));
             var file = await _bridge.Api.Resolve(path, deadline.Token);
-            if (file is null || file.Checking) return false;
-            if (file.Complete) return ready = true;
+            if (file is null || file.Checking) return state;
+            if (file.Complete) return state = FileState.Complete;
+            state = FileState.IncompleteWaiting;
             var states = await _bridge.Api.States(file.Hash, deadline.Token);
             deadline.Token.ThrowIfCancellationRequested();
-            ready = EnoughPieces(file, states, _startupBytes, new FileInfo(path).Length);
-            return ready;
+            if (EnoughPieces(file, states, _startupBytes, new FileInfo(path).Length)) state = FileState.IncompleteReady;
+            return state;
         }
-        catch (OperationCanceledException) { return false; }
+        catch (OperationCanceledException) { return state; }
         catch (Exception ex)
         {
             _log.LogDebug("TorrentStream readiness lookup failed ({ErrorType})", ex.GetType().Name);
-            return false;
+            return state;
         }
         finally
         {
@@ -71,7 +84,7 @@ internal sealed class Readiness
                 {
                     if (_cache.Count >= MaxEntries && !_cache.ContainsKey(path))
                         _cache.Remove(_cache.MinBy(x => x.Value.At).Key);
-                    _cache[path] = (ready, Stopwatch.GetTimestamp());
+                    _cache[path] = (state, Stopwatch.GetTimestamp());
                 }
             }
         }
