@@ -124,7 +124,7 @@ public sealed class Qbit : IDisposable
     private static bool ValidHash(string hash) => Regex.IsMatch(hash, "^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$");
     private static bool Unavailable(JsonElement info) {
         var state = Str(info, "state");
-        return state.Contains("checking", StringComparison.OrdinalIgnoreCase)
+        return string.IsNullOrWhiteSpace(state) || state.Contains("checking", StringComparison.OrdinalIgnoreCase)
             || state.Equals("moving", StringComparison.OrdinalIgnoreCase)
             || state.Equals("missingFiles", StringComparison.OrdinalIgnoreCase)
             || state.Equals("error", StringComparison.OrdinalIgnoreCase)
@@ -190,7 +190,9 @@ public sealed class Qbit : IDisposable
     // Warm metadata and piece maps sequentially, one scoped active torrent at a time.
     // Do not fetch file contents, resume paused torrents, or change priorities.
     internal async Task WarmOnce(bool enableSequential, CancellationToken ct) {
-        var inventory = await Inventory(ct);
+        using var inventoryDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        inventoryDeadline.CancelAfter(TimeSpan.FromSeconds(3));
+        var inventory = await Inventory(inventoryDeadline.Token);
         foreach (var (hash, info) in inventory) {
             ct.ThrowIfCancellationRequested();
             if (!ActiveDownload(info) || !ScopeOverlap(info)) continue;
