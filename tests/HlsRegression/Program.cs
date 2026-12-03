@@ -25,6 +25,8 @@ static TranscodingProfile Profile(MediaStreamProtocol protocol, string container
     Container = container, VideoCodec = codecs, AudioCodec = "aac", SegmentLength = 6
 };
 var incomplete = Source("incomplete", "hevc");
+incomplete.Protocol = MediaProtocol.Http;
+incomplete.SupportsTranscoding = true;
 var complete = Source("complete", "h264");
 var progressive = Profile(MediaStreamProtocol.http, "mkv", "hevc,h264");
 var hls = Profile(MediaStreamProtocol.hls, "mp4", "hevc,h264");
@@ -54,6 +56,32 @@ var unsupported = new DeviceProfile { TranscodingProfiles = [progressive, other]
 Check(!new HlsRequest(unsupported, null).Prefer([incomplete], [incomplete]), "Forced incompatible HLS");
 var noHls = new DeviceProfile { TranscodingProfiles = [progressive] };
 Check(!new HlsRequest(noHls, null).Prefer([incomplete], [incomplete]), "Invented HLS profile");
+
+// The final negotiated response may still be progressive even after profile preference.
+var itemId = Guid.NewGuid().ToString("N");
+var progressiveUrl = $"/videos/{itemId}/stream.mkv?MediaSourceId=incomplete&VideoCodec=hevc&AudioCodec=aac&AudioStreamIndex=3&ApiKey=test%2Btoken&AllowVideoStreamCopy=true&MaxWidth=3840&StartTimeTicks=10000";
+incomplete.TranscodingUrl = progressiveUrl;
+var fallbackRequest = new HlsRequest(profile, null);
+Check(fallbackRequest.Prefer([incomplete], [incomplete]), "Could not establish fallback eligibility");
+Check(fallbackRequest.ConvertProgressive(incomplete), "Progressive response not converted");
+Check(incomplete.TranscodingUrl!.StartsWith($"/videos/{itemId}/master.m3u8?", StringComparison.Ordinal), "Wrong HLS route");
+var convertedQuery = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(incomplete.TranscodingUrl.Split('?')[1]);
+Check(convertedQuery["SegmentContainer"] == "mp4" && convertedQuery["SegmentLength"] == "6", "Wrong HLS settings");
+Check(convertedQuery["ApiKey"] == "test+token" && convertedQuery["AudioStreamIndex"] == "3" && convertedQuery["MaxWidth"] == "3840" && convertedQuery["StartTimeTicks"] == "10000", "Native stream settings changed");
+Check(incomplete.TranscodingSubProtocol == MediaStreamProtocol.hls && incomplete.TranscodingContainer == "mp4", "Incorrect HLS metadata");
+Check(!fallbackRequest.ConvertProgressive(incomplete), "Already-HLS route changed");
+complete.TranscodingUrl = progressiveUrl;
+Check(!fallbackRequest.ConvertProgressive(complete), "Unselected completed source changed");
+incomplete.TranscodingUrl = progressiveUrl.Replace("AudioCodec=aac","AudioCodec=flac");
+Check(!fallbackRequest.ConvertProgressive(incomplete), "Unsupported audio codec changed");
+incomplete.TranscodingUrl = progressiveUrl + "&SubtitleMethod=Embed";
+Check(!fallbackRequest.ConvertProgressive(incomplete), "Embedded subtitle route changed");
+incomplete.TranscodingUrl = progressiveUrl + "&Static=true";
+Check(!fallbackRequest.ConvertProgressive(incomplete), "Static route changed");
+incomplete.TranscodingUrl = progressiveUrl.Replace("MediaSourceId=incomplete","MediaSourceId=other");
+Check(!fallbackRequest.ConvertProgressive(incomplete), "Wrong media source changed");
+incomplete.TranscodingUrl = null;
+fallbackRequest.Restore();
 
 async Task FilterTest(string method, bool authenticated, string controller, bool expect)
 {
