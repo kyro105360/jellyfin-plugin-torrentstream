@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.4.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/autoscan-v0.1.4.1/AutoScan-0.1.4.1.zip",
+        "checksum": "66a87c20cbb5440ac79bd033fc1fbc0a",
+        "timestamp": "2026-12-03T23:38:47Z",
+        "changelog": "Optional native missing-subtitle search after indexing a new movie or episode while playback is idle."
+      },
+      {
         "version": "0.1.2.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/autoscan-v0.1.2.1/AutoScan-0.1.2.1.zip",
