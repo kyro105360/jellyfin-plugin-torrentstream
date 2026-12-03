@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.25.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.25.1/TorrentStream-0.1.25.1.zip",
+        "checksum": "c9d8975356405c3a649fcfc907591bd2",
+        "timestamp": "2026-12-03T06:21:26Z",
+        "changelog": "Prefer client-advertised HLS for incomplete torrents, configurable; preserve normal playback and verified-piece bridge. Add HLS negotiation diagnostics. Restart Jellyfin."
+      },
+      {
         "version": "0.1.23.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.23.1/TorrentStream-0.1.23.1.zip",
