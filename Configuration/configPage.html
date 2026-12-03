@@ -76,6 +76,9 @@
         <input id="PreCacheIntervalSeconds" is="emby-input" type="number" min="1" max="60" step="1" required>
         <div class="fieldDescription">Delay between sequential background passes. Playback can refresh stale or missing pieces on demand.</div>
       </div>
+      <div class="checkboxContainer checkboxContainer-withDescription"><label class="emby-checkbox-label">
+        <input id="PreferHls" type="checkbox" is="emby-checkbox"><span>Prefer HLS for incomplete torrents</span>
+      </label><div class="fieldDescription">When the client advertises compatible HLS video profiles, favor segmented playback for incomplete torrents. Jellyfin still decides codec compatibility and transcoding. Completed files and clients without suitable HLS profiles are unchanged.</div></div>
       <p id="TorrentStreamStatus" role="status"></p>
       <button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button>
     </form>
@@ -100,6 +103,7 @@
           field('Enabled').checked = config.Enabled === true;
           field('PreCacheDownloads').checked = config.PreCacheDownloads !== false;
           field('AutoSequentialDownload').checked = config.AutoSequentialDownload !== false;
+          field('PreferHls').checked = config.PreferHls !== false;
           Object.keys(defaults).forEach(function (key) { field(key).value = config[key] == null ? defaults[key] : config[key]; });
           field('DownloadDirectories').value = normalizeDirectories(config.DownloadDirectories);
           loaded = true; save.disabled = false;
@@ -124,6 +128,7 @@
           config.Enabled = enabled;
           config.PreCacheDownloads = field('PreCacheDownloads').checked;
           config.AutoSequentialDownload = field('AutoSequentialDownload').checked;
+          config.PreferHls = field('PreferHls').checked;
           Object.keys(defaults).forEach(function (key) {
             config[key] = typeof defaults[key] === 'number' ? Number(field(key).value) : field(key).value;
           });
