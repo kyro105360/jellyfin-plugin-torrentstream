@@ -8,6 +8,14 @@ public sealed record TorrentFile(string Hash, int Index, string Path, long Size,
 public sealed class Qbit : IDisposable
 {
     private readonly HttpClient _http;
+    private readonly SnapshotCache<Dictionary<string, JsonElement>> _inventory = new(1);
+    private readonly SnapshotCache<JsonElement> _files = new(128);
+    private readonly SnapshotCache<long> _pieceSizes = new(128);
+    private readonly SnapshotCache<int[]> _pieces = new(128, a => a.Length <= 262144);
+    private Dictionary<string, JsonElement> _lastInventory = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan InventoryLifetime = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan FilesLifetime = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan PieceLifetime = TimeSpan.FromMilliseconds(500);
     private readonly SemaphoreSlim _login = new(1,1);
     private int _sessionGeneration;
     private string _base = "";
@@ -112,15 +120,117 @@ public sealed class Qbit : IDisposable
         }
         if(single && Path.IsPathFullyQualified(Str(info,"content_path"))) yield return MapPath(Str(info,"content_path"));
     }
-    public async Task<int[]> States(string hash, CancellationToken ct) => (await Get("torrents/pieceStates", "?hash="+hash,ct)).EnumerateArray().Select(x=>x.GetInt32()).ToArray();
+    private static bool ValidHash(string hash) => Regex.IsMatch(hash, "^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$");
+    private static bool Unavailable(JsonElement info) {
+        var state = Str(info, "state");
+        return state.Contains("checking", StringComparison.OrdinalIgnoreCase)
+            || state.Equals("moving", StringComparison.OrdinalIgnoreCase)
+            || state.Equals("missingFiles", StringComparison.OrdinalIgnoreCase)
+            || state.Equals("error", StringComparison.OrdinalIgnoreCase)
+            || state.Contains("metaDL", StringComparison.OrdinalIgnoreCase)
+            || state.Equals("unknown", StringComparison.OrdinalIgnoreCase);
+    }
+    private static bool ActiveDownload(JsonElement info) => Str(info, "state") is "downloading" or "forcedDL" or "stalledDL" or "queuedDL";
+    private static double Progress(JsonElement info) => info.TryGetProperty("progress", out var p) && p.TryGetDouble(out var n) ? n : -1;
+    private bool ScopeOverlap(JsonElement info) {
+        var roots = new[]{Str(info,"save_path"),Str(info,"download_path"),Str(info,"content_path")}
+            .Where(Path.IsPathFullyQualified).Select(MapPath);
+        return roots.Any(root => _roots.Any(allowed => Under(root, allowed) || Under(allowed, root)));
+    }
+    private void Invalidate(string hash) {
+        _files.Invalidate(hash); _pieceSizes.Invalidate(hash); _pieces.Invalidate(hash);
+    }
+    private async Task<Dictionary<string, JsonElement>> Inventory(CancellationToken ct) =>
+        await _inventory.Get("all", InventoryLifetime, async token => {
+            Dictionary<string, JsonElement> next = new(StringComparer.OrdinalIgnoreCase);
+            try {
+                foreach (var info in (await Get("torrents/info", "", token)).EnumerateArray()) {
+                    var hash = Str(info,"hash");
+                    if (ValidHash(hash)) next.Add(hash, info);
+                }
+                foreach (var (hash, old) in _lastInventory) {
+                    if (!next.TryGetValue(hash, out var now)
+                        || Unavailable(now) || Unavailable(old)
+                        || Progress(now) < Progress(old)
+                        || (Progress(old) < 1 && Progress(now) >= 1)
+                        || new[]{"save_path","download_path","content_path","added_on"}.Any(k =>
+                            old.TryGetProperty(k,out var a) != now.TryGetProperty(k,out var b)
+                            || a.ValueKind != b.ValueKind
+                            || (a.ValueKind != JsonValueKind.Undefined && a.GetRawText() != b.GetRawText())))
+                        Invalidate(hash);
+                }
+                _files.Retain(next.ContainsKey); _pieceSizes.Retain(next.ContainsKey); _pieces.Retain(next.ContainsKey);
+                _lastInventory = next;
+                return next;
+            } catch {
+                // An unavailable qBittorrent must not leave old verified maps usable.
+                _pieces.Retain(_ => false); _files.Retain(_ => false); _pieceSizes.Retain(_ => false);
+                _lastInventory = new(StringComparer.OrdinalIgnoreCase);
+                throw;
+            }
+        }, ct);
+
+    private Task<JsonElement> Files(string hash, CancellationToken ct) =>
+        _files.Get(hash, FilesLifetime, token => Get("torrents/files", "?hash="+hash, token), ct);
+    private Task<long> PieceSize(string hash, CancellationToken ct) =>
+        _pieceSizes.Get(hash, TimeSpan.FromMinutes(10), async token =>
+            (await Get("torrents/properties", "?hash="+hash, token)).GetProperty("piece_size").GetInt64(), ct);
+
+    public async Task<int[]> States(string hash, CancellationToken ct) {
+        if (!ValidHash(hash)) throw new ArgumentException("Invalid hash");
+        var inventory = await Inventory(ct);
+        if (!inventory.TryGetValue(hash, out var info)) throw new FileNotFoundException("Torrent missing");
+        if (Unavailable(info)) return [];
+        return await _pieces.Get(hash, PieceLifetime, async token =>
+            (await Get("torrents/pieceStates", "?hash="+hash, token)).EnumerateArray().Select(x=>x.GetInt32()).ToArray(), ct);
+    }
+
+    // Warm metadata and piece maps sequentially, one scoped active torrent at a time.
+    // Do not fetch file contents, resume paused torrents, or change priorities.
+    internal async Task WarmOnce(bool enableSequential, CancellationToken ct) {
+        var inventory = await Inventory(ct);
+        foreach (var (hash, info) in inventory) {
+            ct.ThrowIfCancellationRequested();
+            if (!ActiveDownload(info) || !ScopeOverlap(info)) continue;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(3));
+            try {
+                var files = await Files(hash, deadline.Token);
+                // Confirm at least one selected file is within the configured roots.
+                if (!files.EnumerateArray().Any(f => f.GetProperty("priority").GetInt32() != 0
+                    && Candidates(info, f, files.GetArrayLength()==1).Any(InScope))) continue;
+                await PieceSize(hash, deadline.Token);
+                await States(hash, deadline.Token);
+                if (enableSequential && info.TryGetProperty("seq_dl", out var sequential)
+                    && sequential.ValueKind == JsonValueKind.False)
+                    await EnableSequential(hash, deadline.Token);
+            } catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch { /* A failed torrent cannot block warming the rest. Playback still verifies on demand. */ }
+        }
+    }
+
+    private async Task EnableSequential(string hash, CancellationToken ct) {
+        // The Web API is a toggle, not a setter. Re-read the flag immediately
+        // before issuing a single POST. Never retry an uncertain toggle.
+        var latest = await Get("torrents/info", "?hashes="+hash, ct);
+        if (latest.GetArrayLength()!=1) return;
+        var info = latest[0];
+        if (!ActiveDownload(info) || !ScopeOverlap(info)
+            || !info.TryGetProperty("seq_dl", out var seq) || seq.ValueKind != JsonValueKind.False) return;
+        using var body = new FormUrlEncodedContent(new Dictionary<string,string> { ["hashes"] = hash });
+        try {
+            using var result = await _http.PostAsync(_base + "/api/v2/torrents/toggleSequentialDownload", body, ct);
+            result.EnsureSuccessStatusCode();
+        } finally { _inventory.Invalidate("all"); }
+    }
     public async Task<TorrentFile?> Resolve(string path, CancellationToken ct) {
         path = SafePath(path);
         var matches = new List<(JsonElement Info,JsonElement File)>();
-        foreach(var info in (await Get("torrents/info","",ct)).EnumerateArray()) {
+        foreach(var info in (await Inventory(ct)).Values) {
             var hash = Str(info,"hash"); if(!Regex.IsMatch(hash,"^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$")) continue;
             var roots = new[]{Str(info,"save_path"),Str(info,"download_path"),Str(info,"content_path")}.Where(Path.IsPathFullyQualified).Select(MapPath).ToArray();
             if(!roots.Any(r=>Under(path,r))) continue;
-            var files = await Get("torrents/files","?hash="+hash,ct);
+            var files = await Files(hash,ct);
             foreach(var f in files.EnumerateArray()) if(Candidates(info,f,files.GetArrayLength()==1).Contains(path,PathComparer)) matches.Add((info,f));
         }
         if(matches.Count==0) return null;
@@ -129,9 +239,9 @@ public sealed class Qbit : IDisposable
     }
     public async Task<TorrentFile> ById(string hash,int index,CancellationToken ct) {
         if(!Regex.IsMatch(hash,"^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$")) throw new ArgumentException("Invalid hash");
-        var infos=await Get("torrents/info","?hashes="+hash,ct);
-        if(infos.GetArrayLength()!=1) throw new FileNotFoundException("Torrent missing");
-        var info=infos[0]; var files=await Get("torrents/files","?hash="+hash,ct);
+        var inventory=await Inventory(ct);
+        if(!inventory.TryGetValue(hash,out var info)) throw new FileNotFoundException("Torrent missing");
+        var files=await Files(hash,ct);
         var file=files.EnumerateArray().Single(f=>f.GetProperty("index").GetInt32()==index);
         var paths=Candidates(info,file,files.GetArrayLength()==1).Where(InScope).Where(File.Exists).Distinct(PathComparer).ToArray();
         if(paths.Length!=1) throw new InvalidOperationException("No unique on-disk torrent path");
@@ -141,13 +251,13 @@ public sealed class Qbit : IDisposable
         string hash=Str(info,"hash"); int index=f.GetProperty("index").GetInt32(); long size=f.GetProperty("size").GetInt64();
         if(size<=0 || f.GetProperty("priority").GetInt32()==0) throw new InvalidOperationException("Excluded or empty torrent file");
         var range=f.GetProperty("piece_range"); int first=range[0].GetInt32(),last=range[1].GetInt32();
-        long ps=(await Get("torrents/properties","?hash="+hash,ct)).GetProperty("piece_size").GetInt64();
+        long ps=await PieceSize(hash,ct);
         if(ps<=0 || first<0 || last<first) throw new InvalidOperationException("Invalid piece metadata");
         bool complete=false;
-        if(f.GetProperty("progress").GetDouble()>=1 && !Str(info,"state").Contains("checking",StringComparison.OrdinalIgnoreCase)) {
+        if(f.GetProperty("progress").GetDouble()>=1 && !Unavailable(info)) {
             var states=await States(hash,ct); complete=last<states.Length && Enumerable.Range(first,last-first+1).All(i=>states[i]==2) && new FileInfo(path).Length==size;
         }
-        return new(hash,index,path,size,first,last,ps,index==0&&first==0,complete,Str(info,"state").Contains("checking",StringComparison.OrdinalIgnoreCase));
+        return new(hash,index,path,size,first,last,ps,index==0&&first==0,complete,Unavailable(info));
     }
-    public void Dispose() { _http.Dispose(); _login.Dispose(); }
+    public void Dispose() { _inventory.Dispose(); _files.Dispose(); _pieceSizes.Dispose(); _pieces.Dispose(); _http.Dispose(); _login.Dispose(); }
 }
