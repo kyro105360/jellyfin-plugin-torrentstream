@@ -60,6 +60,11 @@
         <input id="ApiTimeoutSeconds" is="emby-input" type="number" placeholder="" min="2" max="120" step="1" required>
         <div class="fieldDescription">Maximum duration of an individual API request.</div>
       </div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="StartupBufferMiB">SeerrStream startup buffer (MiB)</label>
+        <input id="StartupBufferMiB" is="emby-input" type="number" min="1" max="1024" step="1" required>
+        <div class="fieldDescription">Minimum contiguous verified bytes before SeerrStream advertises Play. Default 64 MiB. MP4/MOV also require the last 4 MiB. Does not change normal playback.</div>
+      </div>
       <p id="TorrentStreamStatus" role="status"></p>
       <button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button>
     </form>
@@ -69,7 +74,7 @@
       var page = document.querySelector('#TorrentStreamConfigPage');
       var form = page.querySelector('#TorrentStreamConfigForm');
       var pluginId = '5dcae3fc-a348-4d02-815d-303912fdb1a6';
-      var defaults = { QbitUrl: '', QbitUsername: '', QbitPassword: '', QbitApiKey: '', DownloadDirectories: '', QbitPathPrefix: '', JellyfinPathPrefix: '', StreamPort: 8766, PieceWaitSeconds: 120, ApiTimeoutSeconds: 10 };
+      var defaults = { QbitUrl: '', QbitUsername: '', QbitPassword: '', QbitApiKey: '', DownloadDirectories: '', QbitPathPrefix: '', JellyfinPathPrefix: '', StreamPort: 8766, PieceWaitSeconds: 120, ApiTimeoutSeconds: 10, StartupBufferMiB: 64 };
       var status = page.querySelector('#TorrentStreamStatus');
       var save = form.querySelector('button[type=submit]');
       var loaded = false;
