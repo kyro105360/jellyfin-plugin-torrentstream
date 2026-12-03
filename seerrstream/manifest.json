@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.8.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/seerrstream-v0.1.8.1/SeerrStream-0.1.8.1.zip",
+        "checksum": "d6ddca146ec329f30aa6cee4b1161977",
+        "timestamp": "2026-12-03T22:21:00Z",
+        "changelog": "Wait for indexed duration and video metadata before offering Play. Allow one local metadata retry for a startup-ready movie and keep processing responses fresh."
+      },
+      {
         "version": "0.1.6.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/seerrstream-v0.1.6.1/SeerrStream-0.1.6.1.zip",
