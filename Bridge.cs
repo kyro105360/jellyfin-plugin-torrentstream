@@ -50,7 +50,10 @@ public sealed class Bridge : BackgroundService
             await host.StartAsync(ct);
             _enabled = true;
             _log.LogInformation("TorrentStream listening on loopback port {Port}",_port);
-            await Task.Delay(Timeout.Infinite, ct);
+            if (config.PreCacheDownloads)
+                await WarmDownloads(config, ct);
+            else
+                await Task.Delay(Timeout.Infinite, ct);
         } catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) { _log.LogError(ex,"TorrentStream listener stopped; streaming disabled"); }
         finally {
@@ -63,6 +66,18 @@ public sealed class Bridge : BackgroundService
                     _log.LogDebug(ex,"TorrentStream listener shutdown interrupted");
                 } finally { host.Dispose(); }
             }
+        }
+    }
+
+    private async Task WarmDownloads(Config config, CancellationToken ct)
+    {
+        _log.LogInformation("TorrentStream background cache warming enabled (one torrent at a time)");
+        while (!ct.IsCancellationRequested)
+        {
+            try { await Api.WarmOnce(config.AutoSequentialDownload, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (Exception ex) { _log.LogDebug("TorrentStream cache warm interrupted ({ErrorType})", ex.GetType().Name); }
+            await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(config.PreCacheIntervalSeconds, 1, 60)), ct);
         }
     }
 
@@ -91,7 +106,9 @@ public sealed class Bridge : BackgroundService
         if(!_slots.Wait(0)) { response.StatusCode=503; response.Headers.RetryAfter="1"; return; }
         try {
             ct.ThrowIfCancellationRequested();
+            var requestStart=Stopwatch.GetTimestamp();
             var f=await Api.ById(parts[1],index,ct);
+            var metadataMs=Stopwatch.GetElapsedTime(requestStart).TotalMilliseconds;
             (long start,long end,bool partial) range;
             try {range=Range(ctx.Request.Headers.Range.ToString(),f.Size);} catch(FormatException) {response.StatusCode=416;response.Headers.ContentRange=$"bytes */{f.Size}";return;}
             response.StatusCode=range.partial?206:200; response.ContentType="application/octet-stream";
@@ -100,32 +117,37 @@ public sealed class Bridge : BackgroundService
             response.ContentLength=range.end-range.start+1;
             if(HttpMethods.IsHead(ctx.Request.Method)) return;
             await using var file=new FileStream(f.Path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,262144,FileOptions.Asynchronous|FileOptions.RandomAccess);
-            byte[] buffer=new byte[262144]; int[] states=[]; long polled=0;
+            byte[] buffer=new byte[262144]; int[] states=[]; long polled=0; bool firstWrite=true; double waitMs=0;
             for(long pos=range.start;pos<=range.end;) {
                 ct.ThrowIfCancellationRequested();
-                int count=(int)Math.Min(buffer.Length,Math.Min(range.end-pos+1,f.PieceSize-pos%f.PieceSize));
+                int count=(int)Math.Min(firstWrite?65536:buffer.Length,Math.Min(range.end-pos+1,f.PieceSize-pos%f.PieceSize));
                 // For an unaligned multi-file entry, check every possible overlapping piece.
                 long low=f.First+pos/f.PieceSize;
                 long high=Math.Min(f.Last,f.First+(pos+count-1+(f.Aligned?0:f.PieceSize-1))/f.PieceSize);
                 if(low>high) throw new IOException("Invalid piece mapping");
-                bool waiting=false;
+                bool waiting=false; long waitStart=0;
                 using(var pieceDeadline=CancellationTokenSource.CreateLinkedTokenSource(ct)) {
                     pieceDeadline.CancelAfter(TimeSpan.FromSeconds(_wait));
                     try {
                         while(true) {
                             pieceDeadline.Token.ThrowIfCancellationRequested();
                             if(states.Length==0||Stopwatch.GetElapsedTime(polled).TotalMilliseconds>=500) {
-                                states=await Api.States(f.Hash,pieceDeadline.Token);
+                                states=await Api.States(f.Hash,pieceDeadline.Token,waiting);
                                 polled=Stopwatch.GetTimestamp();
                             }
                             bool ready=high<states.Length;
                             for(long n=low;ready&&n<=high;n++) ready=states[(int)n]==2;
                             if(ready) {
-                                if(waiting) _log.LogInformation("TorrentStream resumed {Hash}/{Index} at {Position}",f.Hash,f.Index,pos);
+                                if(waiting) {
+                                    var elapsed=Stopwatch.GetElapsedTime(waitStart).TotalMilliseconds;
+                                    waitMs+=elapsed;
+                                    _log.LogInformation("TorrentStream resumed {Hash}/{Index} at {Position} after {WaitMs:F0} ms",f.Hash,f.Index,pos,elapsed);
+                                }
                                 break;
                             }
                             if(!waiting) {
-                                _log.LogInformation("TorrentStream waiting {Hash}/{Index} at {Position}",f.Hash,f.Index,pos);
+                                waitStart=Stopwatch.GetTimestamp();
+                                _log.LogInformation("TorrentStream waiting {Hash}/{Index} at {Position}; pieces {First}-{Last}",f.Hash,f.Index,pos,low,high);
                                 waiting=true;
                             }
                             await Task.Delay(250,pieceDeadline.Token);
@@ -139,6 +161,11 @@ public sealed class Bridge : BackgroundService
                 using var writeTimeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
                 writeTimeout.CancelAfter(TimeSpan.FromSeconds(30));
                 await response.Body.WriteAsync(buffer.AsMemory(0,count),writeTimeout.Token);
+                if(firstWrite) {
+                    firstWrite=false;
+                    var elapsed=Stopwatch.GetElapsedTime(requestStart).TotalMilliseconds;
+                    if(elapsed>=500) _log.LogInformation("TorrentStream first byte {Hash}/{Index} range {Start}-{End}: {TotalMs:F0} ms (metadata {MetadataMs:F0}, piece waits {WaitMs:F0})",f.Hash,f.Index,range.start,range.end,elapsed,metadataMs,waitMs);
+                }
                 pos+=count;
             }
         } catch(OperationCanceledException) when(ct.IsCancellationRequested) {
