@@ -14,6 +14,7 @@ public sealed class Config : BasePluginConfiguration
     public string DownloadDirectories { get; set; } = "";
     public int ScanIntervalSeconds { get; set; } = 60;
     public int IdleGraceSeconds { get; set; } = 30;
+    public bool FetchSubtitlesAfterScan { get; set; }
     public string Extensions { get; set; } = ".mkv;.mp4;.avi;.m4v;.mov;.ts;.webm;.srt;.ass;.ssa;.sub;.idx;.vtt;.sup";
 }
 
