@@ -37,7 +37,7 @@ var path=Path.Combine(root,name);
 var data=Enumerable.Range(0,pieceSize*3).Select(i=>(byte)(i%251)).ToArray();
 await File.WriteAllBytesAsync(path,data);
 var port=FreePort();
-int loginCount=0, middleReady=0, statesCalls=0;
+int loginCount=0, middleReady=0, statesCalls=0, filesCalls=0, propertyCalls=0, sequential=0, toggleCalls=0, checking=0, removed=0;
 using var fake=new HostBuilder()
     .ConfigureLogging(l=>l.ClearProviders())
     .ConfigureWebHost(web=>web.UseKestrel(o=>o.Listen(IPAddress.Loopback,port)).Configure(app=>app.Run(async ctx=>{
@@ -54,19 +54,28 @@ using var fake=new HostBuilder()
         }
         switch(endpoint) {
             case "/api/v2/torrents/info":
-                await ctx.Response.WriteAsJsonAsync(new[]{new {hash,save_path=root,download_path="",content_path=path,state="downloading"}});break;
+                if (Volatile.Read(ref removed)==1) { await ctx.Response.WriteAsJsonAsync(Array.Empty<object>()); break; }
+                await ctx.Response.WriteAsJsonAsync(new[]{new {hash,save_path=root,download_path="",content_path=path,state=Volatile.Read(ref checking)==1?"checkingDL":"downloading",progress=0.66,seq_dl=Volatile.Read(ref sequential)==1}});break;
             case "/api/v2/torrents/files":
+                Interlocked.Increment(ref filesCalls);
                 await ctx.Response.WriteAsJsonAsync(new[]{new {index=0,name,size=data.Length,priority=1,progress=0.66,piece_range=new[]{0,2}}});break;
             case "/api/v2/torrents/properties":
+                Interlocked.Increment(ref propertyCalls);
                 await ctx.Response.WriteAsJsonAsync(new {piece_size=pieceSize});break;
             case "/api/v2/torrents/pieceStates":
                 Interlocked.Increment(ref statesCalls);
                 await ctx.Response.WriteAsJsonAsync(new[]{2,Volatile.Read(ref middleReady)==1?2:0,2});break;
+            case "/api/v2/torrents/toggleSequentialDownload":
+                var toggle=await ctx.Request.ReadFormAsync();
+                Check(toggle["hashes"]==hash,"Sequential change must target only the matching torrent");
+                Interlocked.Increment(ref toggleCalls);
+                Volatile.Write(ref sequential,Volatile.Read(ref sequential)==0?1:0);
+                break;
             default:ctx.Response.StatusCode=404;break;
         }
     }))).Build();
 await fake.StartAsync();
-var config=new Config {Enabled=true,QbitUrl=$"http://127.0.0.1:{port}",QbitApiKey=key,QbitUsername="user",QbitPassword="pass",DownloadDirectories=root,StreamPort=FreePort(),PieceWaitSeconds=10,ApiTimeoutSeconds=5};
+var config=new Config {Enabled=true,QbitUrl=$"http://127.0.0.1:{port}",QbitApiKey=key,QbitUsername="user",QbitPassword="pass",DownloadDirectories=root,StreamPort=FreePort(),PieceWaitSeconds=10,ApiTimeoutSeconds=5,PreCacheDownloads=true,AutoSequentialDownload=true,PreCacheIntervalSeconds=60};
 Plugin.Instance=new Plugin{Configuration=config};
 using var api=new Qbit();
 var logger=new CaptureLogger();
@@ -74,7 +83,13 @@ using var bridge=new Bridge(api,logger);
 try {
     await bridge.StartAsync(default);
     await Until(()=>bridge.Ready,"Bridge did not start");
+    await Until(()=>Volatile.Read(ref toggleCalls)==1,"Background cache did not warm and enable sequential mode");
+    Check(statesCalls>=1 && filesCalls==1 && propertyCalls==1,"Background cache was not warmed before playback");
     var torrent=await api.Resolve(path,default);
+    await api.ById(hash,0,default);
+    Check(filesCalls==1 && propertyCalls==1,"Playback repeated cached metadata requests");
+    await api.WarmOnce(true,default);
+    Check(toggleCalls==1,"Sequential mode was toggled off on a second pass");
     Check(torrent is {Complete:false},"Expected an incomplete matching torrent");
     // Startup readiness uses real qBittorrent API metadata, never a media probe.
     var readiness = new Readiness(bridge, Microsoft.Extensions.Logging.Abstractions.NullLogger<Readiness>.Instance);
@@ -83,11 +98,16 @@ try {
     Check(!await readiness.CheckAsync(path, default) && statesCalls == beforeCache, "Negative result was not cached");
     Volatile.Write(ref middleReady, 1);
     Check(!await readiness.CheckAsync(path, default), "Cache should be short-lived but stable");
+    await Task.Delay(2100); // Shared piece map must be refreshed, not trusted indefinitely.
     var fresh = new Readiness(bridge, Microsoft.Extensions.Logging.Abstractions.NullLogger<Readiness>.Instance);
     Check(await fresh.CheckAsync(path, default), "All required pieces must allow readiness");
     beforeCache = Volatile.Read(ref statesCalls);
     Check(await fresh.CheckAsync(path, default) && statesCalls == beforeCache, "Positive result was not cached");
     Volatile.Write(ref middleReady, 0);
+    await Task.Delay(2100);
+    var beforeShared = Volatile.Read(ref statesCalls);
+    var maps = await Task.WhenAll(Enumerable.Range(0,12).Select(_=>api.States(hash,default)));
+    Check(maps.All(m=>m.SequenceEqual(new[]{2,0,2})) && statesCalls==beforeShared+1,"Concurrent piece requests were not deduplicated");
     Check(!await fresh.CheckAsync(path + ".missing", default), "Missing file allowed");
 
     const long mib = Readiness.MiB;
@@ -177,6 +197,16 @@ try {
         await legacy.States(hash,default);
         Check(loginCount==1,"Legacy session was not reused");
     }
+    Volatile.Write(ref checking,1);
+    await Task.Delay(2100);
+    Check((await api.States(hash,default)).Length==0,"Rechecking torrent reused old verified pieces");
+    Volatile.Write(ref checking,0);
+    await Task.Delay(2100);
+    Check((await api.States(hash,default)).SequenceEqual(new[]{2,2,2}),"Fresh verified map not recovered");
+    Volatile.Write(ref removed,1);
+    await Task.Delay(2100);
+    try { await api.States(hash,default); throw new InvalidOperationException("Removed torrent reused cache"); }
+    catch(FileNotFoundException) { }
     Console.WriteLine("PASS: ranges, concurrent viewer, cancelled seeks, timeout recovery, verified-piece resume, API key and legacy authentication");
 } finally {
     await bridge.StopAsync(default);
