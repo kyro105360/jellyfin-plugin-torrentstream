@@ -4,7 +4,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 namespace Jellyfin.Plugin.TorrentStream;
 
-public sealed record TorrentFile(string Hash, int Index, string Path, long Size, int First, int Last, long PieceSize, bool Aligned, bool Complete);
+public sealed record TorrentFile(string Hash, int Index, string Path, long Size, int First, int Last, long PieceSize, bool Aligned, bool Complete, bool Checking = false);
 public sealed class Qbit : IDisposable
 {
     private readonly HttpClient _http;
@@ -147,7 +147,7 @@ public sealed class Qbit : IDisposable
         if(f.GetProperty("progress").GetDouble()>=1 && !Str(info,"state").Contains("checking",StringComparison.OrdinalIgnoreCase)) {
             var states=await States(hash,ct); complete=last<states.Length && Enumerable.Range(first,last-first+1).All(i=>states[i]==2) && new FileInfo(path).Length==size;
         }
-        return new(hash,index,path,size,first,last,ps,index==0&&first==0,complete);
+        return new(hash,index,path,size,first,last,ps,index==0&&first==0,complete,Str(info,"state").Contains("checking",StringComparison.OrdinalIgnoreCase));
     }
     public void Dispose() { _http.Dispose(); _login.Dispose(); }
 }

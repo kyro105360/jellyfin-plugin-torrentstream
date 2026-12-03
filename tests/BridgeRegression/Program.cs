@@ -37,7 +37,7 @@ var path=Path.Combine(root,name);
 var data=Enumerable.Range(0,pieceSize*3).Select(i=>(byte)(i%251)).ToArray();
 await File.WriteAllBytesAsync(path,data);
 var port=FreePort();
-int loginCount=0, middleReady=0;
+int loginCount=0, middleReady=0, statesCalls=0;
 using var fake=new HostBuilder()
     .ConfigureLogging(l=>l.ClearProviders())
     .ConfigureWebHost(web=>web.UseKestrel(o=>o.Listen(IPAddress.Loopback,port)).Configure(app=>app.Run(async ctx=>{
@@ -60,6 +60,7 @@ using var fake=new HostBuilder()
             case "/api/v2/torrents/properties":
                 await ctx.Response.WriteAsJsonAsync(new {piece_size=pieceSize});break;
             case "/api/v2/torrents/pieceStates":
+                Interlocked.Increment(ref statesCalls);
                 await ctx.Response.WriteAsJsonAsync(new[]{2,Volatile.Read(ref middleReady)==1?2:0,2});break;
             default:ctx.Response.StatusCode=404;break;
         }
@@ -75,6 +76,36 @@ try {
     await Until(()=>bridge.Ready,"Bridge did not start");
     var torrent=await api.Resolve(path,default);
     Check(torrent is {Complete:false},"Expected an incomplete matching torrent");
+    // Startup readiness uses real qBittorrent API metadata, never a media probe.
+    var readiness = new Readiness(bridge, Microsoft.Extensions.Logging.Abstractions.NullLogger<Readiness>.Instance);
+    Check(!await readiness.CheckAsync(path, default), "Missing middle piece must suppress readiness");
+    var beforeCache = Volatile.Read(ref statesCalls);
+    Check(!await readiness.CheckAsync(path, default) && statesCalls == beforeCache, "Negative result was not cached");
+    Volatile.Write(ref middleReady, 1);
+    Check(!await readiness.CheckAsync(path, default), "Cache should be short-lived but stable");
+    var fresh = new Readiness(bridge, Microsoft.Extensions.Logging.Abstractions.NullLogger<Readiness>.Instance);
+    Check(await fresh.CheckAsync(path, default), "All required pieces must allow readiness");
+    beforeCache = Volatile.Read(ref statesCalls);
+    Check(await fresh.CheckAsync(path, default) && statesCalls == beforeCache, "Positive result was not cached");
+    Volatile.Write(ref middleReady, 0);
+    Check(!await fresh.CheckAsync(path + ".missing", default), "Missing file allowed");
+
+    const long mib = Readiness.MiB;
+    var sample = new TorrentFile(hash, 0, "movie.mkv", 100*mib, 0, 99, mib, true, false);
+    var pieceStates = Enumerable.Repeat(2, 64).Concat(new int[36]).ToArray();
+    Check(Readiness.EnoughPieces(sample, pieceStates, 64*mib, sample.Size), "64 contiguous MiB should pass");
+    pieceStates[0] = 0;
+    Check(!Readiness.EnoughPieces(sample, pieceStates, 64*mib, sample.Size), "Missing header piece passed");
+    pieceStates[0] = 2; pieceStates[23] = 1;
+    Check(!Readiness.EnoughPieces(sample, pieceStates, 64*mib, sample.Size), "Unverified piece passed");
+    pieceStates[23] = 2;
+    Check(!Readiness.EnoughPieces(sample with { Aligned = false }, pieceStates, 64*mib, sample.Size), "Unaligned overlap was not checked");
+    Check(!Readiness.EnoughPieces(sample, pieceStates, 64*mib, 63*mib), "Short file passed");
+    Check(!Readiness.EnoughPieces(sample with { Checking = true }, pieceStates, 64*mib, sample.Size), "Checking torrent passed");
+    var mp4 = sample with { Path = "movie.mp4" };
+    Check(!Readiness.EnoughPieces(mp4, pieceStates, 64*mib, sample.Size), "MP4 missing tail passed");
+    Array.Fill(pieceStates, 2, 96, 4);
+    Check(Readiness.EnoughPieces(mp4, pieceStates, 64*mib, sample.Size), "MP4 with verified tail rejected");
     string url=bridge.Url(torrent!);
     Check(loginCount==0,"Bearer authentication must skip cookie login");
 

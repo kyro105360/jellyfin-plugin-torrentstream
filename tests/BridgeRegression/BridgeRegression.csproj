@@ -7,5 +7,6 @@
   <ItemGroup>
     <Compile Include="../../Bridge.cs" Link="Bridge.cs" />
     <Compile Include="../../Qbit.cs" Link="Qbit.cs" />
+    <Compile Include="../../Readiness.cs" Link="Readiness.cs" />
   </ItemGroup>
 </Project>

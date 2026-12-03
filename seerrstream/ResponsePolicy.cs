@@ -17,7 +17,7 @@ internal static class ResponsePolicy
 
     // Null means pass through the original bytes exactly. Never create mediaInfo
     // or change Seerr's status, requests, or existing nonempty identifiers.
-    internal static byte[]? Enrich(byte[] original, int tmdbId, Func<Guid?> lookup)
+    internal static async Task<byte[]?> EnrichAsync(byte[] original, int tmdbId, Func<Task<Guid?>> lookup)
     {
         if (original.Length > MaximumBodyBytes || original.Length == 0) return null;
         if (JsonNode.Parse(original) is not JsonObject root
@@ -28,7 +28,7 @@ internal static class ResponsePolicy
         string? field = Processing(info["status"]) ? "jellyfinMediaId"
             : Processing(info["status4k"]) ? "jellyfinMediaId4k" : null;
         if (field is null) return null;
-        var match = lookup();
+        var match = await lookup();
         if (match is null || match == Guid.Empty) return null;
         // Core uses ?? rather than an empty-string check for the HD preference.
         // A blank HD string would mask a 4K id, so set HD to null in that case.

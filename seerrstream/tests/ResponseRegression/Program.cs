@@ -19,7 +19,7 @@ void Check(bool condition, string message)
 }
 
 var processing = Body("""{"status":3,"status4k":1,"jellyfinMediaId":null,"requests":[{"id":2,"status":2}]}""");
-var result = ResponsePolicy.Enrich(processing, 123, () => item);
+var result = await ResponsePolicy.EnrichAsync(processing, 123, () => Task.FromResult<Guid?>(item));
 Check(result != null, "Processing movie not enriched");
 var expected = JsonNode.Parse(processing)!;
 expected["mediaInfo"]!["jellyfinMediaId"] = item.ToString("N");
@@ -30,12 +30,12 @@ foreach (var info in new[] {
     """{"status":5}""", """{"status":6}""", """{"status":3,"jellyfinMediaId":"existing"}""",
     """{"status":3,"jellyfinMediaId4k":"existing"}""", """{"status":3,"jellyfinMediaId":42}"""
 })
-    Check(ResponsePolicy.Enrich(Body(info), 123, () => throw new Exception("unexpected lookup")) is null, "Modified unrelated state");
-Check(ResponsePolicy.Enrich(processing, 124, () => throw new Exception("wrong title")) is null, "Wrong TMDB ID");
-Check(ResponsePolicy.Enrich(processing, 123, () => null) is null, "No match must pass through");
-Check(ResponsePolicy.Enrich(processing, 123, () => Guid.Empty) is null, "Empty GUID");
-Check(ResponsePolicy.Enrich(new byte[ResponsePolicy.MaximumBodyBytes + 1], 123, () => item) is null, "Oversized response");
-var fourK = ResponsePolicy.Enrich(Body("""{"status":1,"status4k":3,"jellyfinMediaId":""}"""), 123, () => item);
+    Check(await ResponsePolicy.EnrichAsync(Body(info), 123, () => throw new Exception("unexpected lookup")) is null, "Modified unrelated state");
+Check(await ResponsePolicy.EnrichAsync(processing, 124, () => throw new Exception("wrong title")) is null, "Wrong TMDB ID");
+Check(await ResponsePolicy.EnrichAsync(processing, 123, () => Task.FromResult<Guid?>(null)) is null, "No match must pass through");
+Check(await ResponsePolicy.EnrichAsync(processing, 123, () => Task.FromResult<Guid?>(Guid.Empty)) is null, "Empty GUID");
+Check(await ResponsePolicy.EnrichAsync(new byte[ResponsePolicy.MaximumBodyBytes + 1], 123, () => Task.FromResult<Guid?>(item)) is null, "Oversized response");
+var fourK = await ResponsePolicy.EnrichAsync(Body("""{"status":1,"status4k":3,"jellyfinMediaId":""}"""), 123, () => Task.FromResult<Guid?>(item));
 Check(JsonNode.Parse(fourK!)!["mediaInfo"]!["jellyfinMediaId4k"]!.GetValue<string>() == item.ToString("N"), "4K ID");
 Check(JsonNode.Parse(fourK!)!["mediaInfo"]!["jellyfinMediaId"] is null, "Empty HD masks 4K");
 Check(ResponsePolicy.TryMoviePath("movie/123", out var tmdb) && tmdb == 123, "Movie route");
@@ -94,5 +94,5 @@ Console.WriteLine("SeerrStream response regression tests passed.");
 
 sealed class FakeLookup(Func<Guid, int, Guid?> find) : IMovieLookup
 {
-    public Guid? Find(Guid userId, int tmdbId) => find(userId, tmdbId);
+    public Task<Guid?> Find(Guid userId, int tmdbId, CancellationToken ct) => Task.FromResult(find(userId, tmdbId));
 }
