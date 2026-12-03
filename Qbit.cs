@@ -15,7 +15,8 @@ public sealed class Qbit : IDisposable
     private Dictionary<string, JsonElement> _lastInventory = new(StringComparer.OrdinalIgnoreCase);
     private static readonly TimeSpan InventoryLifetime = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan FilesLifetime = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan PieceLifetime = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan PieceLifetime = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan MissingPieceLifetime = TimeSpan.FromMilliseconds(500);
     private readonly SemaphoreSlim _login = new(1,1);
     private int _sessionGeneration;
     private string _base = "";
@@ -130,7 +131,7 @@ public sealed class Qbit : IDisposable
             || state.Contains("metaDL", StringComparison.OrdinalIgnoreCase)
             || state.Equals("unknown", StringComparison.OrdinalIgnoreCase);
     }
-    private static bool ActiveDownload(JsonElement info) => Str(info, "state") is "downloading" or "forcedDL" or "stalledDL" or "queuedDL";
+    private static bool ActiveDownload(JsonElement info) => Str(info, "state") is "downloading" or "forcedDL" or "stalledDL";
     private static double Progress(JsonElement info) => info.TryGetProperty("progress", out var p) && p.TryGetDouble(out var n) ? n : -1;
     private bool ScopeOverlap(JsonElement info) {
         var roots = new[]{Str(info,"save_path"),Str(info,"download_path"),Str(info,"content_path")}
@@ -162,7 +163,8 @@ public sealed class Qbit : IDisposable
                 _files.Retain(next.ContainsKey); _pieceSizes.Retain(next.ContainsKey); _pieces.Retain(next.ContainsKey);
                 _lastInventory = next;
                 return next;
-            } catch {
+            } catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch {
                 // An unavailable qBittorrent must not leave old verified maps usable.
                 _pieces.Retain(_ => false); _files.Retain(_ => false); _pieceSizes.Retain(_ => false);
                 _lastInventory = new(StringComparer.OrdinalIgnoreCase);
@@ -176,12 +178,12 @@ public sealed class Qbit : IDisposable
         _pieceSizes.Get(hash, TimeSpan.FromMinutes(10), async token =>
             (await Get("torrents/properties", "?hash="+hash, token)).GetProperty("piece_size").GetInt64(), ct);
 
-    public async Task<int[]> States(string hash, CancellationToken ct) {
+    public async Task<int[]> States(string hash, CancellationToken ct, bool waiting = false) {
         if (!ValidHash(hash)) throw new ArgumentException("Invalid hash");
         var inventory = await Inventory(ct);
         if (!inventory.TryGetValue(hash, out var info)) throw new FileNotFoundException("Torrent missing");
         if (Unavailable(info)) return [];
-        return await _pieces.Get(hash, PieceLifetime, async token =>
+        return await _pieces.Get(hash, waiting ? MissingPieceLifetime : PieceLifetime, async token =>
             (await Get("torrents/pieceStates", "?hash="+hash, token)).EnumerateArray().Select(x=>x.GetInt32()).ToArray(), ct);
     }
 
