@@ -220,18 +220,33 @@ public sealed class Qbit : IDisposable
         if (!ActiveDownload(info) || !ScopeOverlap(info)
             || !info.TryGetProperty("seq_dl", out var seq) || seq.ValueKind != JsonValueKind.False) return;
         using var body = new FormUrlEncodedContent(new Dictionary<string,string> { ["hashes"] = hash });
-        try {
-            using var result = await _http.PostAsync(_base + "/api/v2/torrents/toggleSequentialDownload", body, ct);
-            result.EnsureSuccessStatusCode();
-        } finally { _inventory.Invalidate("all"); }
+        using var result = await _http.PostAsync(_base + "/api/v2/torrents/toggleSequentialDownload", body, ct);
+        result.EnsureSuccessStatusCode();
+        // Inventory will refresh shortly; do not invalidate an in-flight playback lookup
+        // just because a download preference changed.
+    }
+    private bool CouldContain(JsonElement info, string path)
+    {
+        // content_path is a file for a single-file torrent, or the root of a
+        // multi-file torrent. Use it to avoid querying every seeding torrent
+        // in a shared save directory. Include both temporary/final locations.
+        var rawContent = Str(info, "content_path");
+        var roots = new[]{Str(info,"save_path"),Str(info,"download_path")}
+            .Where(Path.IsPathFullyQualified).Select(MapPath).Distinct(PathComparer).ToArray();
+        if (!Path.IsPathFullyQualified(rawContent)) return roots.Any(r => Under(path,r));
+        var content = MapPath(rawContent);
+        if (Under(path,content)) return true;
+        var relativeRoots = roots.Where(r => Under(content,r)).ToArray();
+        if (relativeRoots.Length == 0) return roots.Any(r => Under(path,r));
+        return relativeRoots.Any(r => roots.Any(other =>
+            Under(path, Path.GetFullPath(Path.Combine(other, Path.GetRelativePath(r,content))))));
     }
     public async Task<TorrentFile?> Resolve(string path, CancellationToken ct) {
         path = SafePath(path);
         var matches = new List<(JsonElement Info,JsonElement File)>();
         foreach(var info in (await Inventory(ct)).Values) {
             var hash = Str(info,"hash"); if(!Regex.IsMatch(hash,"^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$")) continue;
-            var roots = new[]{Str(info,"save_path"),Str(info,"download_path"),Str(info,"content_path")}.Where(Path.IsPathFullyQualified).Select(MapPath).ToArray();
-            if(!roots.Any(r=>Under(path,r))) continue;
+            if(!CouldContain(info,path)) continue;
             var files = await Files(hash,ct);
             foreach(var f in files.EnumerateArray()) if(Candidates(info,f,files.GetArrayLength()==1).Contains(path,PathComparer)) matches.Add((info,f));
         }
