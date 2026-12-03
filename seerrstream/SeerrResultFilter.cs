@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.SeerrStream;
 
-internal interface IMovieLookup { Guid? Find(Guid userId, int tmdbId); }
+internal interface IMovieLookup { Task<Guid?> Find(Guid userId, int tmdbId, CancellationToken ct); }
 
 internal sealed class SeerrResultFilter(IMovieLookup lookup, ILogger<SeerrResultFilter> log) : IAsyncResultFilter
 {
@@ -27,7 +27,7 @@ internal sealed class SeerrResultFilter(IMovieLookup lookup, ILogger<SeerrResult
                 && file.ContentType.Contains("json", StringComparison.OrdinalIgnoreCase)
                 && !http.RequestAborted.IsCancellationRequested)
             {
-                var bytes = ResponsePolicy.Enrich(file.FileContents, tmdbId, () => lookup.Find(userId, tmdbId));
+                var bytes = await ResponsePolicy.EnrichAsync(file.FileContents, tmdbId, () => lookup.Find(userId, tmdbId, http.RequestAborted));
                 if (bytes is not null)
                 {
                     file.FileContents = bytes;
