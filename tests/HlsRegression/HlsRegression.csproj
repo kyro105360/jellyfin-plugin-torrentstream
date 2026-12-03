@@ -9,5 +9,6 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Jellyfin.Controller" Version="12.4.0" />
     <Compile Include="../../HlsPreference.cs" Link="HlsPreference.cs" />
+    <Compile Include="../../HlsFallback.cs" Link="HlsFallback.cs" />
   </ItemGroup>
 </Project>
