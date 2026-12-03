@@ -125,7 +125,7 @@ jobs:
               'sourceUrl': f'https://github.com/{repo}/releases/download/v{version}/{asset}',
               'checksum': hashlib.md5((Path('dist') / asset).read_bytes()).hexdigest(),
               'timestamp': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-              'changelog': 'Add safe HLS negotiation rejection diagnostics: exact guard, route shape, negotiated codecs and advertised profiles. No playback policy change. Restart Jellyfin.'
+              'changelog': 'Allow Jellyfin to negotiate HLS for eligible incomplete torrents when remuxing is permitted and video transcoding is disabled. Restart Jellyfin.'
           }
           plugin['versions'] = [v for v in plugin['versions'] if v['version'] != version] + [entry]
           plugin['versions'].sort(key=lambda v: tuple(map(int, v['version'].split('.'))), reverse=True)

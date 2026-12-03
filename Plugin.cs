@@ -98,13 +98,19 @@ public class SourceProxy : DispatchProxy, IDisposable
     {
         var list = await task;
         var redirected = new List<MediaSourceInfo>();
+        var remuxable = new List<MediaSourceInfo>();
         foreach (var source in list)
-            if (await Rewrite(source, ct)) redirected.Add(source);
+        {
+            var canRemuxWithoutVideoTranscoding = source.SupportsDirectStream && !source.SupportsTranscoding;
+            if (!await Rewrite(source, ct)) continue;
+            redirected.Add(source);
+            if (canRemuxWithoutVideoTranscoding) remuxable.Add(source);
+        }
         if (redirected.Count > 0 && Plugin.Instance?.Configuration.PreferHls == true
             && _http.HttpContext?.Items.TryGetValue(HlsRequest.Key, out var value) == true
             && value is HlsRequest preference)
         {
-            try { preference.Prefer(list, redirected); }
+            try { preference.Prefer(list, redirected, remuxable); }
             catch (Exception ex) {
                 preference.Restore();
                 _log.LogDebug("TorrentStream HLS preference skipped ({ErrorType})", ex.GetType().Name);
