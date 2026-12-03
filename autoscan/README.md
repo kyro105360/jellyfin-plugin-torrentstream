@@ -13,6 +13,7 @@ Install AutoScan (playback-aware), restart Jellyfin, then configure it in Dashbo
 - Download directories: semicolon-separated absolute paths as seen by Jellyfin. Configure dedicated download libraries; a library with any unconfigured location is skipped to prevent refreshing unrelated media.
 - Polling interval: 60 seconds (1–3600).
 - Idle grace: 30 seconds (0–3600), measured since playback was last observed by polling. Paused sessions count as active.
+- Check for missing subtitles after indexing video: off by default. When enabled, a successful scan that indexes a new movie or episode starts Jellyfin's existing Download Missing Subtitles task once while playback is idle. The task uses each library's configured providers and languages. Subtitle-only changes and file growth do not start it.
 - Extensions: video and subtitle extensions from the original Python script, editable as a semicolon-separated list.
 
 ## Behavior

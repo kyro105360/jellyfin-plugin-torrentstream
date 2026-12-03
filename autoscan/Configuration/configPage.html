@@ -10,6 +10,9 @@
       <div class="checkboxContainer checkboxContainer-withDescription"><label class="emby-checkbox-label">
         <input id="AutoScanEnabled" type="checkbox" is="emby-checkbox"><span>Enable AutoScan</span>
       </label><div class="fieldDescription">Disabled by default.</div></div>
+      <div class="checkboxContainer checkboxContainer-withDescription"><label class="emby-checkbox-label">
+        <input id="AutoScanFetchSubtitlesAfterScan" type="checkbox" is="emby-checkbox"><span>Check for missing subtitles after indexing video</span>
+      </label><div class="fieldDescription">Start Jellyfin's subtitle task after finding a new movie or episode, when playback is idle. It uses your library subtitle languages and providers.</div></div>
       <div class="inputContainer">
         <label class="inputLabel inputLabelUnfocused" for="AutoScanDownloadDirectories">Download directories</label>
         <input id="AutoScanDownloadDirectories" is="emby-input" type="text" placeholder="/downloads/movies; /downloads/tv">
@@ -49,6 +52,7 @@
         try {
           var config=await ApiClient.getPluginConfiguration(id);
           field('Enabled').checked=config.Enabled===true;
+          field('FetchSubtitlesAfterScan').checked=config.FetchSubtitlesAfterScan===true;
           Object.keys(defaults).forEach(function(key){field(key).value=config[key]==null?defaults[key]:config[key];});
           field('DownloadDirectories').value=normalize(config.DownloadDirectories);
           loaded=true;save.disabled=false;
@@ -64,6 +68,7 @@
         try {
           var config=await ApiClient.getPluginConfiguration(id);
           config.Enabled=enabled;
+          config.FetchSubtitlesAfterScan=field('FetchSubtitlesAfterScan').checked;
           Object.keys(defaults).forEach(function(key){config[key]=typeof defaults[key]==='number'?Number(field(key).value):field(key).value;});
           config.DownloadDirectories=roots;
           var result=await ApiClient.updatePluginConfiguration(id,config);
