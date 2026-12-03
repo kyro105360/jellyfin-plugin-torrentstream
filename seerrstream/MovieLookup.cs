@@ -17,7 +17,8 @@ internal sealed class MovieLookup(ILibraryManager library, IUserManager users, I
         // Optional, versioned contract using only framework types.
         var readiness = services.GetKeyedService<Func<string, CancellationToken, Task<bool>>>("TorrentStream.Readiness.v1");
         if (readiness is null || !await readiness(movie.Path!, ct) || ct.IsCancellationRequested) return null;
-        return HasMetadataOrRetry(movie) ? movie.Id : null;
+        QueueMetadataRepairIfNeeded(movie);
+        return movie.Id;
     }
 
     public async Task<bool> HoldExisting(Guid userId, int tmdbId, Guid itemId, CancellationToken ct)
@@ -32,7 +33,10 @@ internal sealed class MovieLookup(ILibraryManager library, IUserManager users, I
         if (movie.HasLocalAlternateVersions || movie.LinkedAlternateVersions.Length > 0
             || movie.PrimaryVersionId.HasValue) return false;
         var (incomplete, ready) = await readiness(movie.Path!, ct);
-        return !ct.IsCancellationRequested && incomplete && (!ready || !HasMetadataOrRetry(movie));
+        if (ct.IsCancellationRequested || !incomplete) return false;
+        if (!ready) return true;
+        QueueMetadataRepairIfNeeded(movie);
+        return false;
     }
 
     private Video[] FindMatches(Guid userId, int tmdbId, Guid? itemId = null)
@@ -58,14 +62,13 @@ internal sealed class MovieLookup(ILibraryManager library, IUserManager users, I
             .DistinctBy(item => item.Id).Take(2).ToArray();
     }
 
-    private bool HasMetadataOrRetry(Video movie)
+    private void QueueMetadataRepairIfNeeded(Video movie)
     {
-        // A pathname can be indexed before the container probe has populated
-        // its duration and video stream. Don't expose a zero-duration item.
-        if (movie.RunTimeTicks.GetValueOrDefault() > 0
-            && !string.IsNullOrWhiteSpace(movie.GetDefaultVideoStream()?.Codec)) return true;
-
-        metadataRepair.TryQueue(movie);
-        return false;
+        // Metadata repair runs independently of Play availability.
+        if (movie.RunTimeTicks.GetValueOrDefault() <= 0
+            || string.IsNullOrWhiteSpace(movie.GetDefaultVideoStream()?.Codec))
+        {
+            metadataRepair.TryQueue(movie);
+        }
     }
 }
