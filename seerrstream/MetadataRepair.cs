@@ -21,14 +21,15 @@ internal sealed class MetadataRepair(
                 || sessions.Sessions.Any(s => s.NowPlayingItem is not null)) return;
 
             // The initial scan may have run before the verified header arrived.
-            // Use Jellyfin's existing serialized queue for one local retry.
+            // Retry once through Jellyfin's normal metadata pipeline so the
+            // probe also searches for the library's configured subtitle languages.
             providers.QueueRefresh(movie.Id, new MetadataRefreshOptions(new DirectoryService(files))
             {
-                MetadataRefreshMode = MetadataRefreshMode.ValidationOnly,
+                MetadataRefreshMode = MetadataRefreshMode.Default,
                 ImageRefreshMode = MetadataRefreshMode.None,
             }, RefreshPriority.Normal);
             _requested.Add(movie.Id);
-            log.LogDebug("SeerrStream queued a local metadata retry for a startup-ready movie");
+            log.LogDebug("SeerrStream queued a metadata retry with automatic subtitle discovery for a startup-ready movie");
         }
     }
 }
