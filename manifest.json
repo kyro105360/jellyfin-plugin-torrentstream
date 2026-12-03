@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.21.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.21.1/TorrentStream-0.1.21.1.zip",
+        "checksum": "96d80e063cafe613a9b98939e1e8d560",
+        "timestamp": "2026-12-03T04:17:32Z",
+        "changelog": "Add read-only cached startup readiness for SeerrStream. Existing streaming bridge unchanged. Save settings and restart Jellyfin."
+      },
+      {
         "version": "0.1.19.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.19.1/TorrentStream-0.1.19.1.zip",
