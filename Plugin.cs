@@ -27,6 +27,7 @@ public sealed class Config : BasePluginConfiguration
     public int StreamPort { get; set; } = 8766;
     public int PieceWaitSeconds { get; set; } = 120;
     public int ApiTimeoutSeconds { get; set; } = 10;
+    public int StartupBufferMiB { get; set; } = 64;
 }
 public sealed class Plugin : BasePlugin<Config>, IHasWebPages
 {
@@ -48,6 +49,10 @@ public sealed class Registration : IPluginServiceRegistrator
         services.AddSingleton<Qbit>();
         services.AddSingleton<Bridge>();
         services.AddHostedService<Bridge>(sp => sp.GetRequiredService<Bridge>());
+        services.AddSingleton(sp => new Readiness(sp.GetRequiredService<Bridge>(),
+            sp.GetRequiredService<ILogger<Readiness>>(), Plugin.Instance?.Configuration.StartupBufferMiB ?? 64));
+        services.AddKeyedSingleton<Func<string, CancellationToken, Task<bool>>>(Readiness.ServiceKey,
+            (sp, _) => sp.GetRequiredService<Readiness>().CheckAsync);
         services.Remove(old);
         services.AddSingleton<IMediaSourceManager>(sp => {
             var original = (IMediaSourceManager)ActivatorUtilities.CreateInstance(sp, old.ImplementationType!);
