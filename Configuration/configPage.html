@@ -5,7 +5,7 @@
 <div id="TorrentStreamConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
   <div data-role="content"><div class="content-primary">
     <h2>TorrentStream</h2>
-    <p>Experimental piece-aware playback. Save settings and restart Jellyfin to apply them. Enable sequential downloading in qBittorrent separately.</p>
+    <p>Experimental piece-aware playback. Save settings and restart Jellyfin to apply them. Background warming and automatic sequential downloading are configurable below.</p>
     <form id="TorrentStreamConfigForm">
       <div class="checkboxContainer checkboxContainer-withDescription"><label class="emby-checkbox-label">
         <input id="Enabled" type="checkbox" is="emby-checkbox"><span>Enable torrent streaming</span>
@@ -65,6 +65,17 @@
         <input id="StartupBufferMiB" is="emby-input" type="number" min="1" max="1024" step="1" required>
         <div class="fieldDescription">Minimum contiguous verified bytes before SeerrStream advertises Play. Default 64 MiB. MP4/MOV also require the last 4 MiB. Does not change normal playback.</div>
       </div>
+      <div class="checkboxContainer checkboxContainer-withDescription"><label class="emby-checkbox-label">
+        <input id="PreCacheDownloads" type="checkbox" is="emby-checkbox"><span>Pre-cache active downloads</span>
+      </label><div class="fieldDescription">Warm qBittorrent metadata and verified piece maps one torrent at a time, even when nobody is watching. Does not cache video bytes.</div></div>
+      <div class="checkboxContainer checkboxContainer-withDescription"><label class="emby-checkbox-label">
+        <input id="AutoSequentialDownload" type="checkbox" is="emby-checkbox"><span>Automatically enable sequential downloading</span>
+      </label><div class="fieldDescription">When pre-caching is enabled, turn on sequential mode for active torrents with selected files in allowed download directories. Does not resume paused torrents or change priorities.</div></div>
+      <div class="inputContainer">
+        <label class="inputLabel inputLabelUnfocused" for="PreCacheIntervalSeconds">Background cache refresh (seconds)</label>
+        <input id="PreCacheIntervalSeconds" is="emby-input" type="number" min="1" max="60" step="1" required>
+        <div class="fieldDescription">Delay between sequential background passes. Playback can refresh stale or missing pieces on demand.</div>
+      </div>
       <p id="TorrentStreamStatus" role="status"></p>
       <button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button>
     </form>
@@ -74,7 +85,7 @@
       var page = document.querySelector('#TorrentStreamConfigPage');
       var form = page.querySelector('#TorrentStreamConfigForm');
       var pluginId = '5dcae3fc-a348-4d02-815d-303912fdb1a6';
-      var defaults = { QbitUrl: '', QbitUsername: '', QbitPassword: '', QbitApiKey: '', DownloadDirectories: '', QbitPathPrefix: '', JellyfinPathPrefix: '', StreamPort: 8766, PieceWaitSeconds: 120, ApiTimeoutSeconds: 10, StartupBufferMiB: 64 };
+      var defaults = { QbitUrl: '', QbitUsername: '', QbitPassword: '', QbitApiKey: '', DownloadDirectories: '', QbitPathPrefix: '', JellyfinPathPrefix: '', StreamPort: 8766, PieceWaitSeconds: 120, ApiTimeoutSeconds: 10, StartupBufferMiB: 64, PreCacheIntervalSeconds: 2 };
       var status = page.querySelector('#TorrentStreamStatus');
       var save = form.querySelector('button[type=submit]');
       var loaded = false;
@@ -87,6 +98,8 @@
         try {
           var config = await ApiClient.getPluginConfiguration(pluginId);
           field('Enabled').checked = config.Enabled === true;
+          field('PreCacheDownloads').checked = config.PreCacheDownloads !== false;
+          field('AutoSequentialDownload').checked = config.AutoSequentialDownload !== false;
           Object.keys(defaults).forEach(function (key) { field(key).value = config[key] == null ? defaults[key] : config[key]; });
           field('DownloadDirectories').value = normalizeDirectories(config.DownloadDirectories);
           loaded = true; save.disabled = false;
@@ -109,6 +122,8 @@
         try {
           var config = await ApiClient.getPluginConfiguration(pluginId);
           config.Enabled = enabled;
+          config.PreCacheDownloads = field('PreCacheDownloads').checked;
+          config.AutoSequentialDownload = field('AutoSequentialDownload').checked;
           Object.keys(defaults).forEach(function (key) {
             config[key] = typeof defaults[key] === 'number' ? Number(field(key).value) : field(key).value;
           });

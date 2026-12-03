@@ -15,6 +15,9 @@ public sealed class Config
     public int StreamPort { get; set; } = 8766;
     public int PieceWaitSeconds { get; set; } = 10;
     public int ApiTimeoutSeconds { get; set; } = 5;
+    public bool PreCacheDownloads { get; set; }
+    public bool AutoSequentialDownload { get; set; }
+    public int PreCacheIntervalSeconds { get; set; } = 60;
 }
 public sealed class Plugin
 {

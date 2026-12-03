@@ -24,7 +24,7 @@ internal sealed class Readiness
         _bridge = bridge;
         _log = log;
         _startupBytes = Math.Clamp(bufferMiB, 1, 1024) * MiB;
-        _cacheLifetime = cacheLifetime ?? TimeSpan.FromSeconds(30);
+        _cacheLifetime = cacheLifetime ?? TimeSpan.FromSeconds(2);
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         _cache = new(comparer);
         _inFlight = new(comparer);
@@ -77,7 +77,7 @@ internal sealed class Readiness
         }
     }
 
-    internal static bool EnoughPieces(TorrentFile file, int[] states, long startupBytes, long diskLength)
+    internal static bool EnoughPieces(TorrentFile file, byte[] states, long startupBytes, long diskLength)
     {
         if (file.Checking || file.Size <= 0 || file.PieceSize <= 0 || file.First < 0
             || file.Last < file.First || file.Last >= states.Length || startupBytes <= 0)
@@ -98,7 +98,7 @@ internal sealed class Readiness
         return true;
     }
 
-    private static bool VerifiedRange(TorrentFile file, int[] states, long start, long end)
+    private static bool VerifiedRange(TorrentFile file, byte[] states, long start, long end)
     {
         // Use the same conservative overlap rule as Bridge for unknown file alignment.
         long low = (long)file.First + start / file.PieceSize;

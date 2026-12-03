@@ -28,6 +28,9 @@ public sealed class Config : BasePluginConfiguration
     public int PieceWaitSeconds { get; set; } = 120;
     public int ApiTimeoutSeconds { get; set; } = 10;
     public int StartupBufferMiB { get; set; } = 64;
+    public bool PreCacheDownloads { get; set; } = true;
+    public bool AutoSequentialDownload { get; set; } = true;
+    public int PreCacheIntervalSeconds { get; set; } = 2;
 }
 public sealed class Plugin : BasePlugin<Config>, IHasWebPages
 {
