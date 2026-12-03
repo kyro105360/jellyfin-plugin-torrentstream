@@ -34,7 +34,7 @@ internal sealed class SnapshotCache<T> : IDisposable
             {
                 if (_entries.Count >= _limit)
                 {
-                    var victim = _entries.Where(x => x.Value.Users == 0).MinBy(x => x.Value.LastUse);
+                    var victim = _entries.Where(x => x.Value.Users == 0).OrderBy(x => x.Value.LastUse).FirstOrDefault();
                     if (victim.Key != null) { _entries.Remove(victim.Key); victim.Value.Gate.Dispose(); }
                 }
                 // If all entries are busy, use an untracked entry instead of growing the cache.
