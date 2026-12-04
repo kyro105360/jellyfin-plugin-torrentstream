@@ -2,11 +2,19 @@
   {
     "guid": "34c7bf1e-18be-4697-8dbc-2965e8d35c59",
     "name": "AutoScan (playback-aware)",
-    "description": "Refresh download libraries on file path changes while playback is idle.",
-    "overview": "Playback-aware path-only library scanning.",
+    "description": "Refresh download libraries when tracked file paths change.",
+    "overview": "Path-based library refreshes and optional subtitle discovery.",
     "owner": "kyro105360",
     "category": "General",
     "versions": [
+      {
+        "version": "0.1.6.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/autoscan-v0.1.6.1/AutoScan-0.1.6.1.zip",
+        "checksum": "c269b696e61dcfeb4814fa7622703e6d",
+        "timestamp": "2026-12-04T01:25:40Z",
+        "changelog": "Refresh changed paths and run the missing-subtitle task during playback."
+      },
       {
         "version": "0.1.4.1",
         "targetAbi": "12.4.0.0",
