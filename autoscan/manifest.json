@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.8.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/autoscan-v0.1.8.1/AutoScan-0.1.8.1.zip",
+        "checksum": "4f35095364457d8e9984ee344a259621",
+        "timestamp": "2026-12-04T02:14:54Z",
+        "changelog": "Register newly populated library roots and queue missing subtitles for new videos discovered by Jellyfin scans."
+      },
+      {
         "version": "0.1.6.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/autoscan-v0.1.6.1/AutoScan-0.1.6.1.zip",
