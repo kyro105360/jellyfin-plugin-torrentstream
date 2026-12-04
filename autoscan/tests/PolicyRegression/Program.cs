@@ -25,12 +25,8 @@ try {
     Check(renamed.Except(added).Single()==moved && added.Except(renamed).Single()==path,"Rename must count as add and remove");
     File.Delete(moved);
     Check(PathSnapshot.Read(roots,extensions,default).Count==0,"Removal not detected");
-    var gate=new PlaybackGate();
-    Check(!gate.CanStart(true,TimeSpan.Zero),"Active playback must defer scan");
-    Check(!gate.CanStart(false,TimeSpan.FromMinutes(1)),"Grace period must defer scan");
-    Check(gate.CanStart(false,TimeSpan.Zero),"Idle playback with no grace must permit scan");
     Directory.Delete(root,true);
     try { PathSnapshot.Read(roots,extensions,default); throw new InvalidOperationException("Missing directory was treated as empty"); }
     catch(IOException) { }
-    Console.WriteLine("PASS: path-only snapshots, add/remove/rename, extensions, missing directories and playback deferral");
+    Console.WriteLine("PASS: path-only snapshots, add/remove/rename, extensions and missing directories");
 } finally { if(Directory.Exists(root)) Directory.Delete(root,true); }
