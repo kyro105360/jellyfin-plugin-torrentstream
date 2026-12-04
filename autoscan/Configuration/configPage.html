@@ -5,14 +5,14 @@
 <div id="AutoScanConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
   <div data-role="content"><div class="content-primary">
     <h2>AutoScan</h2>
-    <p>Refresh dedicated download libraries when file paths change and no playback is active. Paused sessions also count as active. Scans already started are allowed to finish. Save and restart Jellyfin to apply settings.</p>
+    <p>Refresh download libraries when tracked file paths change. Refreshes can run during playback. Save and restart Jellyfin to apply settings.</p>
     <form id="AutoScanConfigForm">
       <div class="checkboxContainer checkboxContainer-withDescription"><label class="emby-checkbox-label">
         <input id="AutoScanEnabled" type="checkbox" is="emby-checkbox"><span>Enable AutoScan</span>
       </label><div class="fieldDescription">Disabled by default.</div></div>
       <div class="checkboxContainer checkboxContainer-withDescription"><label class="emby-checkbox-label">
         <input id="AutoScanFetchSubtitlesAfterScan" type="checkbox" is="emby-checkbox"><span>Check for missing subtitles after indexing video</span>
-      </label><div class="fieldDescription">Start Jellyfin's subtitle task after finding a new movie or episode, when playback is idle. It uses your library subtitle languages and providers.</div></div>
+      </label><div class="fieldDescription">Start Jellyfin's subtitle task after finding a new movie or episode. It uses your library subtitle languages and providers.</div></div>
       <div class="inputContainer">
         <label class="inputLabel inputLabelUnfocused" for="AutoScanDownloadDirectories">Download directories</label>
         <input id="AutoScanDownloadDirectories" is="emby-input" type="text" placeholder="/downloads/movies; /downloads/tv">
@@ -21,11 +21,6 @@
       <div class="inputContainer">
         <label class="inputLabel inputLabelUnfocused" for="AutoScanScanIntervalSeconds">Polling interval (seconds)</label>
         <input id="AutoScanScanIntervalSeconds" is="emby-input" type="number" min="1" max="3600" step="1" required>
-      </div>
-      <div class="inputContainer">
-        <label class="inputLabel inputLabelUnfocused" for="AutoScanIdleGraceSeconds">Idle grace period (seconds)</label>
-        <input id="AutoScanIdleGraceSeconds" is="emby-input" type="number" min="0" max="3600" step="1" required>
-        <div class="fieldDescription">Minimum time since active playback was last observed. Set to zero to scan at the first idle poll.</div>
       </div>
       <div class="inputContainer">
         <label class="inputLabel inputLabelUnfocused" for="AutoScanExtensions">File extensions</label>
@@ -43,7 +38,7 @@
       var save=form.querySelector('button[type=submit]');
       var status=page.querySelector('#AutoScanStatus');
       var id='34c7bf1e-18be-4697-8dbc-2965e8d35c59';
-      var defaults={DownloadDirectories:'',ScanIntervalSeconds:60,IdleGraceSeconds:30,Extensions:'.mkv;.mp4;.avi;.m4v;.mov;.ts;.webm;.srt;.ass;.ssa;.sub;.idx;.vtt;.sup'};
+      var defaults={DownloadDirectories:'',ScanIntervalSeconds:60,Extensions:'.mkv;.mp4;.avi;.m4v;.mov;.ts;.webm;.srt;.ass;.ssa;.sub;.idx;.vtt;.sup'};
       var loaded=false;
       function field(key){return page.querySelector('#AutoScan'+key);}
       function normalize(value){return String(value||'').split(/[;\r\n]+/).map(function(p){return p.trim();}).filter(Boolean).join('; ');}

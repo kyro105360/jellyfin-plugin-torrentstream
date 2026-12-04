@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace Jellyfin.Plugin.AutoScan;
 
 internal static class PathSnapshot
@@ -47,19 +45,5 @@ internal static class PathSnapshot
             }
         }
         return files;
-    }
-}
-
-// Polling-only idle gate. It never cancels an in-progress refresh.
-internal sealed class PlaybackGate
-{
-    private long _lastBusy = Stopwatch.GetTimestamp();
-    internal bool CanStart(bool busy, TimeSpan grace)
-    {
-        if (busy) {
-            _lastBusy = Stopwatch.GetTimestamp();
-            return false;
-        }
-        return Stopwatch.GetElapsedTime(_lastBusy) >= grace;
     }
 }
