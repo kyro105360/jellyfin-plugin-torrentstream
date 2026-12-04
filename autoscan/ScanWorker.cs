@@ -1,3 +1,4 @@
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Controller.Entities.Movies;
@@ -17,7 +18,7 @@ public sealed class ScanWorker : BackgroundService
     private readonly ITaskManager _tasks;
     private readonly ILogger<ScanWorker> _log;
     private readonly Dictionary<Guid, HashSet<string>> _previous = new();
-    private bool _subtitleSearchPending;
+    private int _subtitleSearchPending;
 
     public ScanWorker(ILibraryManager library, IProviderManager providers,
         IFileSystem fileSystem, ITaskManager tasks, ILogger<ScanWorker> log)
@@ -49,38 +50,58 @@ public sealed class ScanWorker : BackgroundService
 
         var interval = TimeSpan.FromSeconds(Math.Clamp(config.ScanIntervalSeconds, 1, 3600));
         _log.LogInformation("AutoScan started: interval {Interval}, path changes only", interval);
-        if (config.FetchSubtitlesAfterScan)
-            _log.LogInformation("AutoScan missing-subtitle checks after indexing video enabled");
+        void OnItemAdded(object? sender, ItemChangeEventArgs args)
+        {
+            if (args.Item is Movie or Episode && !args.Item.IsVirtualItem
+                && args.Item.Path is { } path && roots.Any(root => PathSnapshot.IsUnderRoot(path, root)))
+                Interlocked.Exchange(ref _subtitleSearchPending, 1);
+        }
 
-        while (!stoppingToken.IsCancellationRequested) {
-            try {
-                await Poll(roots, extensions, config.FetchSubtitlesAfterScan, stoppingToken);
-                if (_subtitleSearchPending) await RunSubtitleSearch(stoppingToken);
-            } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
-                break;
-            } catch (Exception ex) {
-                _log.LogWarning(ex, "AutoScan poll failed; changes remain pending");
+        if (config.FetchSubtitlesAfterScan) {
+            _library.ItemAdded += OnItemAdded;
+            _log.LogInformation("AutoScan missing-subtitle checks after indexing video enabled");
+        }
+
+        try {
+            while (!stoppingToken.IsCancellationRequested) {
+                try {
+                    await Poll(roots, extensions, config.FetchSubtitlesAfterScan, stoppingToken);
+                    if (Volatile.Read(ref _subtitleSearchPending) != 0) await RunSubtitleSearch(stoppingToken);
+                } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
+                    break;
+                } catch (Exception ex) {
+                    _log.LogWarning(ex, "AutoScan poll failed; changes remain pending");
+                }
+                try { await Task.Delay(interval, stoppingToken); }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             }
-            try { await Task.Delay(interval, stoppingToken); }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+        } finally {
+            if (config.FetchSubtitlesAfterScan) _library.ItemAdded -= OnItemAdded;
         }
     }
 
     private async Task RunSubtitleSearch(CancellationToken ct)
     {
         var task = _tasks.ScheduledTasks.FirstOrDefault(t => t.ScheduledTask.Key == "DownloadSubtitles");
-        if (task?.State != TaskState.Idle) return;
+        if (_library.IsScanRunning || task?.State != TaskState.Idle) return;
         ct.ThrowIfCancellationRequested();
-        _subtitleSearchPending = false;
+        Interlocked.Exchange(ref _subtitleSearchPending, 0);
         // Use the native task's saved-stream check. The initial probe may see
         // embedded tracks that are excluded from playback by library settings.
         _log.LogInformation("AutoScan starting Jellyfin's missing-subtitle task after indexing video");
-        await _tasks.Execute(task, new TaskOptions()).WaitAsync(ct);
+        try {
+            await _tasks.Execute(task, new TaskOptions()).WaitAsync(ct);
+        } catch {
+            Interlocked.Exchange(ref _subtitleSearchPending, 1);
+            throw;
+        }
     }
 
     private async Task Poll(HashSet<string> roots, HashSet<string> extensions,
         bool fetchSubtitles, CancellationToken ct)
     {
+        if (_library.IsScanRunning) return;
+
         var folders = _library.GetVirtualFolders();
         bool matched = false;
         var live = new HashSet<Guid>();
@@ -114,6 +135,15 @@ public sealed class ScanWorker : BackgroundService
                 if (item is null || item.GetRefreshProgress() is double running && running < 100) continue;
 
                 var newPaths = current.Except(old, PathSnapshot.Comparer).ToArray();
+                // An empty location can be configured before Jellyfin registers its physical folder.
+                if (item is CollectionFolder collection && HasUnregisteredRoot(collection, locations, newPaths)) {
+                    await _library.ValidateTopLibraryFolders(ct);
+                    if (_library.GetItemById(id) is not CollectionFolder refreshed || HasUnregisteredRoot(refreshed, locations, newPaths)) {
+                        _log.LogWarning("AutoScan could not register a physical location for {Name}; changes remain pending", library.Name);
+                        continue;
+                    }
+                    item = refreshed;
+                }
                 int removed = old.Except(current, PathSnapshot.Comparer).Count();
                 _log.LogInformation("AutoScan refreshing {Name}: {Added} added, {Removed} removed", library.Name, newPaths.Length, removed);
 
@@ -127,10 +157,10 @@ public sealed class ScanWorker : BackgroundService
                 // Native targeted refresh, awaited so this worker cannot overlap
                 // its own scans. Only server shutdown cancels an ongoing refresh.
                 await _providers.RefreshFullItem(item, options, ct);
-                if (fetchSubtitles && !_subtitleSearchPending
+                if (fetchSubtitles && Volatile.Read(ref _subtitleSearchPending) == 0
                     && newPaths.Any(path => _library.FindByPath(path, false) is Movie or Episode))
                 {
-                    _subtitleSearchPending = true;
+                    Interlocked.Exchange(ref _subtitleSearchPending, 1);
                 }
                 _previous[id] = current;
                 _log.LogInformation("AutoScan refresh completed: {Name}", library.Name);
@@ -143,5 +173,15 @@ public sealed class ScanWorker : BackgroundService
 
         foreach (var id in _previous.Keys.Where(id => !live.Contains(id)).ToArray()) _previous.Remove(id);
         if (!matched) _log.LogDebug("AutoScan: no matching download libraries");
+    }
+
+    private static bool HasUnregisteredRoot(CollectionFolder folder, HashSet<string> locations, string[] newPaths)
+    {
+        var registered = folder.GetPhysicalFolders()
+            .Select(physical => physical.Path)
+            .OfType<string>()
+            .Select(PathSnapshot.Normalize);
+        return locations.Except(registered, PathSnapshot.Comparer)
+            .Any(root => newPaths.Any(path => PathSnapshot.IsUnderRoot(path, root)));
     }
 }

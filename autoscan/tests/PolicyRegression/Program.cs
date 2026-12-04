@@ -10,6 +10,8 @@ try {
     Check(roots.Count==1,"Directory normalization failed");
     var extensions=PathSnapshot.ParseExtensions(".mkv; SRT");
     var path=Path.Combine(root,"movie.MKV");
+    Check(PathSnapshot.IsUnderRoot(Path.Combine(root, "Season 01", "episode.mkv"), root), "A nested episode should match its configured root");
+    Check(!PathSnapshot.IsUnderRoot(Path.Combine(root + "-other", "episode.mkv"), root), "A similarly named sibling must not match the root");
     var initial=PathSnapshot.Read(roots,extensions,default);
     Check(initial.Count==0,"Initial folder should be empty");
     await File.WriteAllTextAsync(path,"first bytes");
