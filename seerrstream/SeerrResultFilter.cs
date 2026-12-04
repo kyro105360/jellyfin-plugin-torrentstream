@@ -11,7 +11,13 @@ internal interface IMovieLookup
     Task<bool> HoldExisting(Guid userId, int tmdbId, Guid itemId, CancellationToken ct);
 }
 
-internal sealed class SeerrResultFilter(IMovieLookup lookup, ILogger<SeerrResultFilter> log) : IAsyncResultFilter
+internal interface ISeriesLookup
+{
+    Task<Guid?> Find(Guid userId, int tmdbId, int? tvdbId, CancellationToken ct);
+    Task<bool> HoldExisting(Guid userId, int tmdbId, int? tvdbId, Guid itemId, CancellationToken ct);
+}
+
+internal sealed class SeerrResultFilter(IMovieLookup movies, ISeriesLookup series, ILogger<SeerrResultFilter> log) : IAsyncResultFilter
 {
     public async Task OnResultExecutionAsync(ResultExecutingContext context, ResultExecutionDelegate next)
     {
@@ -26,7 +32,7 @@ internal sealed class SeerrResultFilter(IMovieLookup lookup, ILogger<SeerrResult
                 && http.Response.StatusCode == 200
                 && http.User.Identity?.IsAuthenticated == true
                 && Guid.TryParse(http.User.FindFirst("Jellyfin-UserId")?.Value, out var userId) && userId != Guid.Empty
-                && ResponsePolicy.TryMoviePath(context.RouteData.Values["path"]?.ToString(), out var tmdbId)
+                && ResponsePolicy.TryDetailPath(context.RouteData.Values["path"]?.ToString(), out var tmdbId, out var isSeries)
                 && context.Result is FileContentResult file
                 && file.ContentType.Contains("json", StringComparison.OrdinalIgnoreCase)
                 && !http.RequestAborted.IsCancellationRequested)
@@ -40,12 +46,14 @@ internal sealed class SeerrResultFilter(IMovieLookup lookup, ILogger<SeerrResult
                     http.Response.Headers["Cache-Control"] = "private, no-store";
                 }
 
-                var bytes = await ResponsePolicy.EnrichAsync(file.FileContents, tmdbId, () =>
+                var bytes = await ResponsePolicy.EnrichAsync(file.FileContents, tmdbId, tvdbId =>
                 {
                     // Processing may gain a playable ID on the next poll.
                     NoStore();
-                    return lookup.Find(userId, tmdbId, http.RequestAborted);
-                }, itemId => lookup.HoldExisting(userId, tmdbId, itemId, http.RequestAborted));
+                    return isSeries ? series.Find(userId, tmdbId, tvdbId, http.RequestAborted)
+                        : movies.Find(userId, tmdbId, http.RequestAborted);
+                }, (itemId, tvdbId) => isSeries ? series.HoldExisting(userId, tmdbId, tvdbId, itemId, http.RequestAborted)
+                    : movies.HoldExisting(userId, tmdbId, itemId, http.RequestAborted), isSeries);
                 if (bytes is not null)
                 {
                     NoStore();
