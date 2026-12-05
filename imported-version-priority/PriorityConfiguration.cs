@@ -18,4 +18,10 @@ public sealed class PriorityConfiguration : BasePluginConfiguration
 
     /// <summary>Fallback full-library reconciliation interval, in minutes.</summary>
     public int ScanIntervalMinutes { get; set; } = 15;
+
+    /// <summary>Poll qBittorrent's incremental sync feed for torrent removal events.</summary>
+    public bool MonitorQbittorrent { get; set; } = true;
+
+    /// <summary>Polling interval for qBittorrent's incremental sync feed.</summary>
+    public int QbittorrentPollIntervalSeconds { get; set; } = 5;
 }

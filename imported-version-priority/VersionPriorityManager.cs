@@ -7,149 +7,575 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.ImportedVersionPriority;
 
+/// <summary>
+/// Owns cross-path version links and repairs incomplete groups through Jellyfin's library APIs.
+/// Every multi-item mutation is preceded by a durable repair record and is safe to replay.
+/// </summary>
 public sealed class VersionPriorityManager
 {
     private readonly ILibraryManager _libraryManager;
     private readonly IVideoVersionMerger _videoVersionMerger;
+    private readonly LifecycleStateStore _stateStore;
+    private readonly QbittorrentSyncMonitor _qbittorrent;
     private readonly ILogger<VersionPriorityManager> _logger;
+    private readonly SemaphoreSlim _reconcileGate = new(1, 1);
 
     public VersionPriorityManager(
         ILibraryManager libraryManager,
         IVideoVersionMerger videoVersionMerger,
+        LifecycleStateStore stateStore,
+        QbittorrentSyncMonitor qbittorrent,
         ILogger<VersionPriorityManager> logger)
     {
         _libraryManager = libraryManager;
         _videoVersionMerger = videoVersionMerger;
+        _stateStore = stateStore;
+        _qbittorrent = qbittorrent;
         _logger = logger;
     }
 
     public async Task ReconcileAsync(CancellationToken cancellationToken)
     {
-        var configuration = Plugin.Instance?.Configuration;
-        if (configuration is null || !configuration.Enabled)
+        await _reconcileGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            return;
-        }
+            var configuration = Plugin.Instance?.Configuration;
+            if (configuration is null || !configuration.Enabled)
+            {
+                return;
+            }
 
-        var paths = (configuration.PathPriority ?? Array.Empty<string>())
-            .Select(NormalizePathPrefix)
-            .Where(path => path.Length > 0)
+            var paths = (configuration.PathPriority ?? Array.Empty<string>())
+                .Select(NormalizePathPrefix)
+                .Where(path => path.Length > 0)
+                .ToArray();
+            if (paths.Length == 0)
+            {
+                _logger.LogWarning("Version lifecycle is enabled but no path priorities are configured");
+                return;
+            }
+
+            var itemTypes = GetEnabledItemTypes(configuration);
+            if (itemTypes.Length == 0)
+            {
+                return;
+            }
+
+            var before = GetVideos(itemTypes);
+            await QueueRepairsAsync(before, paths, cancellationToken).ConfigureAwait(false);
+            await QueueTorrentRemovalRepairsAsync(before, paths, cancellationToken).ConfigureAwait(false);
+            await ProcessPendingRepairsAsync(itemTypes, paths, cancellationToken).ConfigureAwait(false);
+
+            var videos = GetVideos(itemTypes);
+            if (configuration.MergeAcrossPriorities)
+            {
+                await QueueCrossPriorityMergesAsync(videos, paths, cancellationToken).ConfigureAwait(false);
+                await ProcessPendingRepairsAsync(itemTypes, paths, cancellationToken).ConfigureAwait(false);
+                videos = GetVideos(itemTypes);
+            }
+
+            await QueuePriorityRepairsAsync(videos, paths, configuration, cancellationToken).ConfigureAwait(false);
+            await ProcessPendingRepairsAsync(itemTypes, paths, cancellationToken).ConfigureAwait(false);
+            await CompleteTorrentRemovalsAsync(paths, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _reconcileGate.Release();
+        }
+    }
+
+    private async Task QueueRepairsAsync(IReadOnlyList<Video> videos, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        var state = await _stateStore.SnapshotAsync(cancellationToken).ConfigureAwait(false);
+        var removalRoots = state.PendingTorrentRemovals.Values
+            .Select(removal => removal.ContentPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
             .ToArray();
-        if (paths.Length == 0)
+        var activeTorrentRoots = state.TrackedTorrents.Values
+            .Select(torrent => torrent.ContentPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .ToArray();
+        var hasAccessibleConfiguredMedia = videos.Any(item => File.Exists(item.Path) && GetRank(item.Path, paths) >= 0);
+
+        foreach (var group in videos
+            .Select(video => (Video: video, Key: GetMergeKey(video)))
+            .Where(entry => entry.Key is not null)
+            .GroupBy(entry => entry.Key!, StringComparer.OrdinalIgnoreCase))
         {
-            _logger.LogWarning("Imported Version Priority is enabled but no path priorities are configured");
+            cancellationToken.ThrowIfCancellationRequested();
+            var items = group.Select(entry => entry.Video).ToArray();
+            var staleSources = items
+                .Where(item => GetRank(item.Path, paths) > 0
+                    && !File.Exists(item.Path)
+                    && (_qbittorrent.HasRecentSuccessfulPoll || removalRoots.Any(root => QbittorrentSyncMonitor.IsWithinPath(item.Path, root)))
+                    && !activeTorrentRoots.Any(root => QbittorrentSyncMonitor.IsWithinPath(item.Path, root))
+                    && CanSafelyConfirmMissing(item.Path, paths, removalRoots, hasAccessibleConfiguredMedia))
+                .ToArray();
+            if (staleSources.Length == 0)
+            {
+                continue;
+            }
+
+            var hasLink = HasVersionRelationship(items);
+            await QueueRepairAsync(group.Key, items.Select(item => item.Id), hasLink, cancellationToken).ConfigureAwait(false);
+        }
+
+        foreach (var stale in videos.Where(video => GetMergeKey(video) is null
+            && GetRank(video.Path, paths) > 0
+            && !File.Exists(video.Path)
+            && (_qbittorrent.HasRecentSuccessfulPoll || removalRoots.Any(root => QbittorrentSyncMonitor.IsWithinPath(video.Path, root)))
+            && !activeTorrentRoots.Any(root => QbittorrentSyncMonitor.IsWithinPath(video.Path, root))
+            && CanSafelyConfirmMissing(video.Path, paths, removalRoots, hasAccessibleConfiguredMedia)))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var related = GetRelatedGroup(stale, videos);
+            await QueueRepairAsync($"item:{stale.Id}", related.Select(item => item.Id).Append(stale.Id),
+                HasVersionRelationship(related), cancellationToken).ConfigureAwait(false);
+        }
+
+        // Heal dangling native links even if Jellyfin already removed the missing item's row.
+        var knownIds = videos.Select(video => video.Id).ToHashSet();
+        foreach (var video in videos)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var danglingChildIds = video.LinkedAlternateVersions
+                .Where(link => link.ItemId.HasValue && !knownIds.Contains(link.ItemId.Value))
+                .Select(link => link.ItemId!.Value)
+                .ToArray();
+            var missingPrimary = video.PrimaryVersionId.HasValue && !knownIds.Contains(video.PrimaryVersionId.Value);
+            if (danglingChildIds.Length == 0 && !missingPrimary)
+            {
+                continue;
+            }
+
+            var related = GetRelatedGroup(video, videos);
+            related.AddRange(danglingChildIds.Select(id => _libraryManager.GetItemById<Video>(id)).Where(item => item is not null).Cast<Video>());
+            var key = GetMergeKey(video) ?? $"group:{video.PrimaryVersionId ?? video.Id}";
+            await QueueRepairAsync(key, related.Select(item => item.Id).Append(video.Id).Concat(danglingChildIds), forceMergeSurvivors: true, cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private async Task QueueCrossPriorityMergesAsync(IReadOnlyList<Video> videos, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        foreach (var group in videos
+            .Select(video => (Video: video, Key: GetMergeKey(video)))
+            .Where(entry => entry.Key is not null)
+            .GroupBy(entry => entry.Key!, StringComparer.OrdinalIgnoreCase))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var existing = group.Select(entry => entry.Video).Where(item => File.Exists(item.Path) && GetRank(item.Path, paths) >= 0).ToArray();
+            var ranks = existing.Select(item => GetRank(item.Path, paths)).Distinct().ToArray();
+            if (existing.Length < 2 || ranks.Length < 2 || AreInOneVersionGroup(existing))
+            {
+                continue;
+            }
+
+            await QueueRepairAsync(group.Key, existing.Select(item => item.Id), forceMergeSurvivors: false, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task QueuePriorityRepairsAsync(
+        IReadOnlyList<Video> videos,
+        IReadOnlyList<string> paths,
+        PriorityConfiguration configuration,
+        CancellationToken cancellationToken)
+    {
+        foreach (var primary in videos.Where(video => !video.PrimaryVersionId.HasValue && video.LinkedAlternateVersions.Length > 0))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var versions = GetRelatedGroup(primary, videos)
+                .Where(video => IsEnabledType(video, configuration) && File.Exists(video.Path) && GetRank(video.Path, paths) >= 0)
+                .DistinctBy(video => video.Id)
+                .ToArray();
+            if (versions.Length < 2)
+            {
+                continue;
+            }
+
+            var bestRank = versions.Min(video => GetRank(video.Path, paths));
+            var currentRank = GetRank(primary.Path, paths);
+            if (currentRank <= bestRank)
+            {
+                continue;
+            }
+
+            var key = GetMergeKey(primary) ?? $"group:{primary.Id}";
+            await QueueRepairAsync(key, versions.Select(item => item.Id), forceMergeSurvivors: true, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ProcessPendingRepairsAsync(
+        IReadOnlyList<BaseItemKind> itemTypes,
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken)
+    {
+        var state = await _stateStore.SnapshotAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var (journalId, repair) in state.PendingGroupRepairs.ToArray())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await RepairGroupAsync(repair, itemTypes, paths, cancellationToken).ConfigureAwait(false);
+            await _stateStore.UpdateAsync(current => current.PendingGroupRepairs.Remove(journalId), cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation("Completed journaled version repair {RepairKey}", repair.Key);
+        }
+    }
+
+    private async Task RepairGroupAsync(
+        PendingGroupRepair repair,
+        IReadOnlyList<BaseItemKind> itemTypes,
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken)
+    {
+        var videos = GetVideos(itemTypes);
+        var ids = repair.ItemIds.ToHashSet();
+        var candidates = videos.Where(video => ids.Contains(video.Id)
+                || (!repair.Key.StartsWith("group:", StringComparison.Ordinal)
+                    && !repair.Key.StartsWith("item:", StringComparison.Ordinal)
+                    && string.Equals(GetMergeKey(video), repair.Key, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        foreach (var item in candidates.ToArray())
+        {
+            candidates.AddRange(GetRelatedGroup(item, videos));
+        }
+
+        candidates = candidates.DistinctBy(video => video.Id).ToList();
+        if (candidates.Count == 0)
+        {
             return;
         }
 
-        var itemTypes = new List<BaseItemKind>(2);
+        var state = await _stateStore.SnapshotAsync(cancellationToken).ConfigureAwait(false);
+        var pendingRemovalRoots = state.PendingTorrentRemovals.Values
+            .Select(removal => removal.ContentPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .ToArray();
+        var activeTorrentRoots = state.TrackedTorrents.Values
+            .Select(torrent => torrent.ContentPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .ToArray();
+        var hasAccessibleConfiguredMedia = videos.Any(item => File.Exists(item.Path) && GetRank(item.Path, paths) >= 0);
+        foreach (var missingDownload in candidates.Where(item => GetRank(item.Path, paths) > 0 && !File.Exists(item.Path)))
+        {
+            if (activeTorrentRoots.Any(root => QbittorrentSyncMonitor.IsWithinPath(missingDownload.Path, root))
+                || !CanSafelyConfirmMissing(missingDownload.Path, paths, pendingRemovalRoots,
+                    hasAccessibleConfiguredMedia))
+            {
+                throw new InvalidOperationException($"Missing download path cannot yet be confirmed safe to remove from Jellyfin: {missingDownload.Path}");
+            }
+        }
+
+        var forceMerge = repair.ForceMergeSurvivors || HasVersionRelationship(candidates);
+
+        // Reset every member before deleting stale rows. Replaying this step is safe after a crash.
+        foreach (var item in candidates)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!item.PrimaryVersionId.HasValue && item.LinkedAlternateVersions.Length == 0)
+            {
+                continue;
+            }
+
+            item.SetPrimaryVersionId(null);
+            item.LinkedAlternateVersions = Array.Empty<LinkedChild>();
+            await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
+        }
+
+        foreach (var item in candidates.Where(item => GetRank(item.Path, paths) > 0 && !File.Exists(item.Path)).ToArray())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Never delete the file. Remove only Jellyfin's stale item row; a concurrent reappearance
+            // cancels the row removal and will be picked up by the next library event.
+            if (File.Exists(item.Path))
+            {
+                continue;
+            }
+
+            var replacement = SelectPreferred(candidates.Where(candidate => candidate.Id != item.Id && File.Exists(candidate.Path)).ToArray(), paths);
+            if (replacement is not null)
+            {
+                await _libraryManager.RerouteLinkedChildReferencesAsync(item.Id, replacement.Id).ConfigureAwait(false);
+            }
+
+            _logger.LogInformation("Removing missing download record {Name} at {Path}; file deletion is disabled", item.Name, item.Path);
+            _libraryManager.DeleteItem(item, new DeleteOptions
+            {
+                DeleteFileLocation = false,
+                DeleteFromExternalProvider = false
+            });
+        }
+
+        videos = GetVideos(itemTypes);
+        var candidateIds = candidates.Select(item => item.Id).ToHashSet();
+        var missingRowsStillPresent = videos.FirstOrDefault(item => candidateIds.Contains(item.Id)
+            && GetRank(item.Path, paths) > 0
+            && !File.Exists(item.Path));
+        if (missingRowsStillPresent is not null)
+        {
+            throw new InvalidOperationException($"Jellyfin still has a missing download record after deletion was requested: {missingRowsStillPresent.Path}");
+        }
+
+        var survivors = videos.Where(video =>
+                (ids.Contains(video.Id)
+                    || (!repair.Key.StartsWith("group:", StringComparison.Ordinal)
+                        && !repair.Key.StartsWith("item:", StringComparison.Ordinal)
+                        && string.Equals(GetMergeKey(video), repair.Key, StringComparison.OrdinalIgnoreCase)))
+                && File.Exists(video.Path)
+                && GetRank(video.Path, paths) >= 0)
+            .DistinctBy(video => video.Id)
+            .ToArray();
+
+        var ranks = survivors.Select(video => GetRank(video.Path, paths)).Distinct().Count();
+        var expectMergedGroup = survivors.Length > 1 && (forceMerge || ranks > 1);
+        if (expectMergedGroup)
+        {
+            await _videoVersionMerger.MergeAsync(survivors.Select(video => video.Id).ToArray(), cancellationToken).ConfigureAwait(false);
+            videos = GetVideos(itemTypes);
+            survivors = survivors.Select(video => _libraryManager.GetItemById<Video>(video.Id))
+                .Where(video => video is not null)
+                .Cast<Video>()
+                .ToArray();
+            var primary = FindPrimary(survivors);
+            if (primary is null)
+            {
+                throw new InvalidOperationException($"Jellyfin merge returned without a primary for repair {repair.Key}.");
+            }
+
+            var linked = _libraryManager.GetLinkedAlternateVersions(primary)
+                .Append(primary)
+                .DistinctBy(video => video.Id)
+                .Where(video => File.Exists(video.Path))
+                .ToArray();
+            var preferred = SelectPreferred(linked, paths);
+            if (preferred is not null && preferred.Id != primary.Id)
+            {
+                await SetPrimaryCoreAsync(primary, preferred, linked, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        await VerifyGroupAsync(survivors, paths, expectMergedGroup, cancellationToken).ConfigureAwait(false);
+    }
+
+    private Task VerifyGroupAsync(IReadOnlyList<Video> expected, IReadOnlyList<string> paths, bool expectMergedGroup, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var current = expected.Select(video => _libraryManager.GetItemById<Video>(video.Id))
+            .Where(video => video is not null)
+            .Cast<Video>()
+            .ToArray();
+        if (!expectMergedGroup)
+        {
+            foreach (var item in current)
+            {
+                if (item.PrimaryVersionId.HasValue || item.LinkedAlternateVersions.Length > 0)
+                {
+                    throw new InvalidOperationException($"A version group was expected to be detached but still has alternate links: {item.Path}");
+                }
+            }
+
+            return Task.CompletedTask;
+        }
+
+        var existingExpectedIds = expected.Where(video => File.Exists(video.Path)).Select(video => video.Id).ToHashSet();
+        if (existingExpectedIds.Count < 2)
+        {
+            foreach (var item in current)
+            {
+                if (item.PrimaryVersionId.HasValue || item.LinkedAlternateVersions.Length > 0)
+                {
+                    throw new InvalidOperationException($"A single surviving version still has alternate links: {item.Path}");
+                }
+            }
+
+            return Task.CompletedTask;
+        }
+
+        var primary = FindPrimary(current);
+        if (primary is null)
+        {
+            throw new InvalidOperationException("The repaired version group has no resolvable Jellyfin primary.");
+        }
+
+        var actual = _libraryManager.GetLinkedAlternateVersions(primary).Append(primary)
+            .Where(video => File.Exists(video.Path))
+            .Select(video => video.Id)
+            .ToHashSet();
+        if (!actual.SetEquals(existingExpectedIds))
+        {
+            throw new InvalidOperationException($"Version group verification failed: expected {existingExpectedIds.Count} live items, found {actual.Count}.");
+        }
+
+        var preferred = SelectPreferred(actual.Select(id => _libraryManager.GetItemById<Video>(id)).Where(item => item is not null).Cast<Video>().ToArray(), paths);
+        if (preferred is not null && primary.Id != preferred.Id)
+        {
+            throw new InvalidOperationException("Version group verification failed: primary does not match configured path priority.");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private async Task QueueTorrentRemovalRepairsAsync(IReadOnlyList<Video> videos, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        var state = await _stateStore.SnapshotAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var removal in state.PendingTorrentRemovals.Values)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(removal.ContentPath))
+            {
+                continue;
+            }
+
+            foreach (var stale in videos.Where(video => QbittorrentSyncMonitor.IsWithinPath(video.Path, removal.ContentPath)
+                && !File.Exists(video.Path)
+                && GetRank(video.Path, paths) > 0
+                && CanSafelyConfirmMissing(video.Path, paths, [removal.ContentPath],
+                    videos.Any(item => File.Exists(item.Path) && GetRank(item.Path, paths) >= 0))))
+            {
+                var related = GetRelatedGroup(stale, videos);
+                var survivor = related.FirstOrDefault(item => File.Exists(item.Path));
+                var key = GetMergeKey(stale) ?? (survivor is null ? null : GetMergeKey(survivor)) ?? $"item:{stale.Id}";
+                var candidates = key.StartsWith("item:", StringComparison.Ordinal)
+                    ? related
+                    : videos.Where(video => string.Equals(GetMergeKey(video), key, StringComparison.OrdinalIgnoreCase)).ToList();
+                candidates.AddRange(related);
+                await QueueRepairAsync(key, candidates.Select(item => item.Id).Append(stale.Id),
+                    HasVersionRelationship(candidates), cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task QueueRepairAsync(string key, IEnumerable<Guid> itemIds, bool forceMergeSurvivors, CancellationToken cancellationToken)
+    {
+        var ids = itemIds.Distinct().ToArray();
+        if (ids.Length == 0)
+        {
+            return;
+        }
+
+        await _stateStore.UpdateAsync(state =>
+        {
+            if (!state.PendingGroupRepairs.TryGetValue(key, out var repair))
+            {
+                repair = new PendingGroupRepair { Key = key, QueuedAtUtc = DateTimeOffset.UtcNow };
+                state.PendingGroupRepairs[key] = repair;
+            }
+
+            repair.ItemIds = repair.ItemIds.Concat(ids).Distinct().ToList();
+            repair.ForceMergeSurvivors |= forceMergeSurvivors;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task CompleteTorrentRemovalsAsync(IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        var configuration = Plugin.Instance?.Configuration;
+        if (configuration is null)
+        {
+            return;
+        }
+
+        var state = await _stateStore.SnapshotAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var removal in state.PendingTorrentRemovals.Values)
+        {
+            var missingRows = GetVideos(GetEnabledItemTypes(configuration))
+                .Any(video => QbittorrentSyncMonitor.IsWithinPath(video.Path, removal.ContentPath)
+                    && GetRank(video.Path, paths) > 0
+                    && !File.Exists(video.Path));
+            if (missingRows)
+            {
+                continue;
+            }
+
+            await _stateStore.UpdateAsync(current =>
+            {
+                current.PendingTorrentRemovals.Remove(removal.OperationId);
+                current.TrackedTorrents.Remove(removal.Hash);
+            }, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private List<Video> GetRelatedGroup(Video item, IReadOnlyList<Video> videos)
+    {
+        var rootId = item.PrimaryVersionId ?? item.Id;
+        var related = videos.Where(candidate => candidate.Id == rootId || candidate.PrimaryVersionId == rootId).ToList();
+        var root = videos.FirstOrDefault(candidate => candidate.Id == rootId)
+            ?? _libraryManager.GetItemById<Video>(rootId);
+        if (root is not null)
+        {
+            related.Add(root);
+            var linkedIds = root.LinkedAlternateVersions.Where(link => link.ItemId.HasValue).Select(link => link.ItemId!.Value).ToHashSet();
+            related.AddRange(videos.Where(candidate => linkedIds.Contains(candidate.Id)));
+            foreach (var linkedId in linkedIds)
+            {
+                var linked = _libraryManager.GetItemById<Video>(linkedId);
+                if (linked is not null)
+                {
+                    related.Add(linked);
+                }
+            }
+        }
+
+        return related.DistinctBy(candidate => candidate.Id).ToList();
+    }
+
+    private static bool HasVersionRelationship(IEnumerable<Video> videos)
+        => videos.Any(video => video.PrimaryVersionId.HasValue || video.LinkedAlternateVersions.Length > 0);
+
+    private static bool CanSafelyConfirmMissing(
+        string itemPath,
+        IReadOnlyList<string> pathRoots,
+        IReadOnlyList<string> removalRoots,
+        bool anotherConfiguredRootHasLiveFiles = false)
+    {
+        var rank = GetRank(itemPath, pathRoots);
+        if (rank <= 0 || File.Exists(itemPath) || !Directory.Exists(pathRoots[rank]))
+        {
+            return false;
+        }
+
+        var knownRemoval = removalRoots.FirstOrDefault(root => QbittorrentSyncMonitor.IsWithinPath(itemPath, root));
+        var confirmationPath = knownRemoval is not null
+            ? Path.GetDirectoryName(knownRemoval)
+            : Path.GetDirectoryName(itemPath);
+        return (!string.IsNullOrWhiteSpace(confirmationPath) && Directory.Exists(confirmationPath)) || anotherConfiguredRootHasLiveFiles;
+    }
+
+    private static bool AreInOneVersionGroup(IReadOnlyList<Video> videos)
+    {
+        var roots = videos.Select(video => video.PrimaryVersionId ?? video.Id).Distinct().ToArray();
+        return roots.Length == 1 && videos.All(video => video.PrimaryVersionId == roots[0] || video.Id == roots[0]);
+    }
+
+    private static Video? FindPrimary(IEnumerable<Video> videos)
+    {
+        var array = videos.ToArray();
+        var primaryId = array.FirstOrDefault(video => !video.PrimaryVersionId.HasValue)?.Id
+            ?? array.Select(video => video.PrimaryVersionId).FirstOrDefault(id => id.HasValue);
+        return primaryId.HasValue ? array.FirstOrDefault(video => video.Id == primaryId.Value) : null;
+    }
+
+    private static BaseItemKind[] GetEnabledItemTypes(PriorityConfiguration configuration)
+    {
+        var result = new List<BaseItemKind>(2);
         if (configuration.PrioritizeMovies)
         {
-            itemTypes.Add(BaseItemKind.Movie);
+            result.Add(BaseItemKind.Movie);
         }
 
         if (configuration.PrioritizeEpisodes)
         {
-            itemTypes.Add(BaseItemKind.Episode);
+            result.Add(BaseItemKind.Episode);
         }
 
-        if (itemTypes.Count == 0)
-        {
-            return;
-        }
-
-        var videos = GetVideos(itemTypes);
-        if (configuration.MergeAcrossPriorities)
-        {
-            await MergeAcrossPrioritiesAsync(videos, paths, cancellationToken).ConfigureAwait(false);
-            // The native merge action updates Jellyfin's version relationships. Requery before
-            // choosing the primary so the next step uses the server's persisted group state.
-            videos = GetVideos(itemTypes);
-        }
-
-        var rootIds = videos
-            .Select(video => video.PrimaryVersionId ?? video.Id)
-            .Distinct()
-            .ToArray();
-
-        var groups = new List<(Video Primary, IReadOnlyList<Video> Versions)>();
-        foreach (var rootId in rootIds)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var primary = _libraryManager.GetItemById<Video>(rootId);
-            if (primary is null || !IsEnabledType(primary, configuration))
-            {
-                continue;
-            }
-
-            var versions = _libraryManager.GetLinkedAlternateVersions(primary)
-                .Where(version => IsEnabledType(version, configuration))
-                .Append(primary)
-                .DistinctBy(version => version.Id)
-                .ToArray();
-
-            // This plugin changes the primary member of existing version groups. Jellyfin's
-            // local alternate-file handling remains untouched.
-            if (versions.Length > 1)
-            {
-                groups.Add((primary, versions));
-            }
-        }
-
-        var changed = 0;
-        foreach (var (primary, versions) in groups)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var currentRank = GetRank(primary.Path, paths);
-            if (currentRank == 0)
-            {
-                continue;
-            }
-
-            var ranked = versions
-                .Select(version => (Version: version, Rank: GetRank(version.Path, paths)))
-                .Where(candidate => candidate.Rank >= 0 && File.Exists(candidate.Version.Path))
-                .ToArray();
-
-            if (ranked.Length == 0)
-            {
-                continue;
-            }
-
-            var bestRank = ranked.Min(candidate => candidate.Rank);
-            if (currentRank >= 0 && currentRank <= bestRank)
-            {
-                continue;
-            }
-
-            // If several files share the best configured root, choose the largest one as a
-            // deterministic tie-breaker. A current primary already at that rank is preserved.
-            var preferred = ranked
-                .Where(candidate => candidate.Rank == bestRank)
-                .OrderByDescending(candidate => candidate.Version.GetDefaultVideoStream()?.Width ?? 0)
-                .ThenBy(candidate => candidate.Version.Id)
-                .Select(candidate => candidate.Version)
-                .First();
-
-            if (preferred.Id == primary.Id)
-            {
-                continue;
-            }
-
-            await SetPrimaryAsync(primary, preferred, versions, cancellationToken).ConfigureAwait(false);
-            changed++;
-            _logger.LogInformation(
-                "Set imported-version priority for {Name}: {PreferredPath} is now primary",
-                preferred.Name,
-                preferred.Path);
-        }
-
-        _logger.LogInformation("Imported Version Priority reconciled {GroupCount} groups; changed {ChangedCount}", groups.Count, changed);
+        return result.ToArray();
     }
 
     private List<Video> GetVideos(IReadOnlyList<BaseItemKind> itemTypes)
     {
+        if (itemTypes.Count == 0)
+        {
+            return [];
+        }
+
         return _libraryManager.GetItemList(new InternalItemsQuery
             {
                 IncludeItemTypes = itemTypes.ToArray(),
@@ -161,69 +587,57 @@ public sealed class VersionPriorityManager
             .ToList();
     }
 
-    private async Task MergeAcrossPrioritiesAsync(
-        IReadOnlyList<Video> videos,
-        IReadOnlyList<string> pathPrefixes,
-        CancellationToken cancellationToken)
+    private async Task SetPrimaryCoreAsync(Video oldPrimary, Video newPrimary, IReadOnlyList<Video> versions, CancellationToken cancellationToken)
     {
-        var duplicateGroups = videos
-            .Select(video => (Video: video, Key: GetMergeKey(video)))
-            .Where(entry => !string.IsNullOrWhiteSpace(entry.Key))
-            .GroupBy(entry => entry.Key!, StringComparer.OrdinalIgnoreCase);
+        var alternates = versions.Where(version => version.Id != newPrimary.Id).DistinctBy(version => version.Id).ToArray();
+        newPrimary.SetPrimaryVersionId(null);
+        newPrimary.LinkedAlternateVersions = alternates.Select(version => new LinkedChild
+        {
+            ItemId = version.Id,
+            Type = LinkedChildType.LinkedAlternateVersion
+        }).ToArray();
+        await newPrimary.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
 
-        foreach (var group in duplicateGroups)
+        foreach (var alternate in alternates)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var items = group.Select(entry => entry.Video).ToArray();
-            var existingItems = items
-                .Where(item => File.Exists(item.Path))
-                .ToArray();
-            var ranks = existingItems
-                .Select(item => GetRank(item.Path, pathPrefixes))
-                .Where(rank => rank >= 0)
-                .Distinct()
-                .ToArray();
-            if (ranks.Length < 2)
-            {
-                continue;
-            }
-
-            var roots = existingItems
-                .Select(GetCurrentPrimary)
-                .Where(item => item is not null)
-                .Cast<Video>()
-                .Where(item => File.Exists(item.Path))
-                .DistinctBy(item => item.Id)
-                .ToArray();
-            if (roots.Length < 2)
-            {
-                continue;
-            }
-
-            _logger.LogInformation(
-                "Grouping {VersionCount} matching versions across configured roots for {Name}",
-                roots.Length,
-                roots[0].Name);
-            await _videoVersionMerger.MergeAsync(roots.Select(item => item.Id).ToArray(), cancellationToken).ConfigureAwait(false);
+            alternate.SetPrimaryVersionId(newPrimary.Id);
+            alternate.LinkedAlternateVersions = Array.Empty<LinkedChild>();
+            await alternate.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
+            await _libraryManager.RerouteLinkedChildReferencesAsync(alternate.Id, newPrimary.Id).ConfigureAwait(false);
         }
+
+        _logger.LogInformation("Set primary version for {Name} from {OldPrimaryId} to {NewPrimaryId}", newPrimary.Name, oldPrimary.Id, newPrimary.Id);
     }
 
-    private Video? GetCurrentPrimary(Video video)
+    private static Video? SelectPreferred(IReadOnlyList<Video> versions, IReadOnlyList<string> paths)
     {
-        if (!video.PrimaryVersionId.HasValue)
+        var ranked = versions.Where(version => File.Exists(version.Path))
+            .Select(version => (Version: version, Rank: GetRank(version.Path, paths)))
+            .Where(candidate => candidate.Rank >= 0)
+            .ToArray();
+        if (ranked.Length == 0)
         {
-            return video;
+            return null;
         }
 
-        return _libraryManager.GetItemById<Video>(video.PrimaryVersionId.Value);
+        var bestRank = ranked.Min(candidate => candidate.Rank);
+        return ranked.Where(candidate => candidate.Rank == bestRank)
+            .OrderByDescending(candidate => candidate.Version.GetDefaultVideoStream()?.Width ?? 0)
+            .ThenBy(candidate => candidate.Version.Id)
+            .Select(candidate => candidate.Version)
+            .First();
     }
+
+    private static bool IsEnabledType(Video video, PriorityConfiguration configuration)
+        => (video is Movie && configuration.PrioritizeMovies) || (video is Episode && configuration.PrioritizeEpisodes);
 
     private static string? GetMergeKey(Video video)
     {
         if (video is Movie && video.ProviderIds.TryGetValue("Tmdb", out var movieProviderId)
             && !string.IsNullOrWhiteSpace(movieProviderId))
         {
-            return $"movie:tmdb:{movieProviderId}";
+            return $"movie:tmdb:{movieProviderId.Trim()}";
         }
 
         if (video is not Episode episode)
@@ -233,55 +647,19 @@ public sealed class VersionPriorityManager
 
         foreach (var provider in new[] { "Tvdb", "Tmdb", "Imdb" })
         {
-            if (episode.ProviderIds.TryGetValue(provider, out var providerId)
-                && !string.IsNullOrWhiteSpace(providerId))
+            if (episode.ProviderIds.TryGetValue(provider, out var providerId) && !string.IsNullOrWhiteSpace(providerId))
             {
-                return $"episode:{provider}:{providerId}";
+                return $"episode:{provider}:{providerId.Trim()}";
             }
         }
 
-        if (episode.ParentIndexNumber.HasValue && episode.IndexNumber.HasValue)
+        if (episode.ParentIndexNumber.HasValue && episode.IndexNumber.HasValue && !string.IsNullOrWhiteSpace(episode.SeriesName))
         {
-            return $"episode:number:{episode.SeriesName}:{episode.ParentIndexNumber}:{episode.IndexNumber}:{episode.IndexNumberEnd}";
+            return $"episode:number:{episode.SeriesName.Trim()}:{episode.ParentIndexNumber}:{episode.IndexNumber}:{episode.IndexNumberEnd}";
         }
 
-        return $"episode:title:{episode.SeriesName}:{episode.SeasonName}:{episode.Name}:{episode.ProductionYear}";
+        return null;
     }
-
-    private async Task SetPrimaryAsync(
-        Video oldPrimary,
-        Video newPrimary,
-        IReadOnlyList<Video> versions,
-        CancellationToken cancellationToken)
-    {
-        var alternateLinks = versions
-            .Where(version => version.Id != newPrimary.Id)
-            .Select(version => new LinkedChild
-            {
-                ItemId = version.Id,
-                Type = LinkedChildType.LinkedAlternateVersion
-            })
-            .ToArray();
-
-        foreach (var alternate in versions.Where(version => version.Id != newPrimary.Id))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            alternate.SetPrimaryVersionId(newPrimary.Id);
-            alternate.LinkedAlternateVersions = Array.Empty<LinkedChild>();
-            await alternate.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
-            await _libraryManager.RerouteLinkedChildReferencesAsync(alternate.Id, newPrimary.Id).ConfigureAwait(false);
-        }
-
-        newPrimary.SetPrimaryVersionId(null);
-        newPrimary.LinkedAlternateVersions = alternateLinks;
-        await newPrimary.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
-
-        _logger.LogDebug("Changed primary version from {OldPrimaryId} to {NewPrimaryId}", oldPrimary.Id, newPrimary.Id);
-    }
-
-    private static bool IsEnabledType(Video video, PriorityConfiguration configuration)
-        => (video is Movie && configuration.PrioritizeMovies)
-            || (video is Episode && configuration.PrioritizeEpisodes);
 
     private static string NormalizePathPrefix(string? path)
     {
@@ -290,7 +668,7 @@ public sealed class VersionPriorityManager
             return string.Empty;
         }
 
-        return path.Trim().Replace('\\', '/').TrimEnd('/');
+        return QbittorrentSyncMonitor.NormalizePath(path);
     }
 
     private static int GetRank(string? itemPath, IReadOnlyList<string> pathPrefixes)
@@ -300,12 +678,9 @@ public sealed class VersionPriorityManager
             return -1;
         }
 
-        var normalizedItemPath = itemPath.Replace('\\', '/').TrimEnd('/');
         for (var index = 0; index < pathPrefixes.Count; index++)
         {
-            var prefix = pathPrefixes[index];
-            if (normalizedItemPath.Equals(prefix, StringComparison.OrdinalIgnoreCase)
-                || normalizedItemPath.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
+            if (QbittorrentSyncMonitor.IsWithinPath(itemPath, pathPrefixes[index]))
             {
                 return index;
             }

@@ -47,6 +47,17 @@
                         <div class="fieldDescription">Newly added movies and episodes also trigger a scan after a short settling delay.</div>
                     </div>
 
+                    <label class="checkboxContainer">
+                        <input is="emby-checkbox" type="checkbox" id="monitorQbittorrent" />
+                        <span>Monitor qBittorrent removal events</span>
+                    </label>
+                    <div class="fieldDescription">Uses the existing QBITTORRENT_URL, QBITTORRENT_USERNAME, and QBITTORRENT_PASSWORD environment variables configured for Jellyfin. The durable cursor and pending cleanup operations are stored with the plugin configuration.</div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="qbittorrentPollSeconds">qBittorrent check interval (seconds)</label>
+                        <input is="emby-input" type="number" id="qbittorrentPollSeconds" min="2" max="300" />
+                        <div class="fieldDescription">Defaults to 5 seconds. qBittorrent remains the event source; this interval controls how often Jellyfin reads its incremental change feed.</div>
+                    </div>
+
                     <button is="emby-button" type="button" class="raised button-submit block" id="save"><span>Save</span></button>
                 </form>
             </div>
@@ -61,6 +72,8 @@
                 document.querySelector('#prioritizeMovies').checked = config.PrioritizeMovies !== false;
                 document.querySelector('#prioritizeEpisodes').checked = config.PrioritizeEpisodes !== false;
                 document.querySelector('#scanInterval').value = config.ScanIntervalMinutes || 15;
+                document.querySelector('#monitorQbittorrent').checked = config.MonitorQbittorrent !== false;
+                document.querySelector('#qbittorrentPollSeconds').value = config.QbittorrentPollIntervalSeconds || 5;
             }
 
             ApiClient.getPluginConfiguration(pluginId).then(loadConfig);
@@ -74,6 +87,8 @@
                     config.PrioritizeMovies = document.querySelector('#prioritizeMovies').checked;
                     config.PrioritizeEpisodes = document.querySelector('#prioritizeEpisodes').checked;
                     config.ScanIntervalMinutes = Math.max(1, Math.min(1440, Number(document.querySelector('#scanInterval').value) || 15));
+                    config.MonitorQbittorrent = document.querySelector('#monitorQbittorrent').checked;
+                    config.QbittorrentPollIntervalSeconds = Math.max(2, Math.min(300, Number(document.querySelector('#qbittorrentPollSeconds').value) || 5));
                     ApiClient.updatePluginConfiguration(pluginId, config).then(Dashboard.processPluginConfigurationUpdateResult);
                 });
             });
