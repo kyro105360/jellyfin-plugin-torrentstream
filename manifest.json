@@ -122,6 +122,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.6.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/imported-version-priority-v0.1.6.1/ImportedVersionPriority-0.1.6.1.zip",
+        "checksum": "2bee6f8b3959588a3c47ecb239d4b92a",
+        "timestamp": "2026-12-05T19:52:38Z",
+        "changelog": "Prefer existing imported files over download paths when selecting primary Jellyfin movie and episode versions."
+      },
+      {
         "version": "0.1.5.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/imported-version-priority-v0.1.5.1/ImportedVersionPriority-0.1.5.1.zip",
