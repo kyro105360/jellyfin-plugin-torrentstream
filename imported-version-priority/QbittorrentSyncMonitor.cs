@@ -407,13 +407,14 @@ public sealed class QbittorrentSyncMonitor : IDisposable
         using var response = await _httpClient.PostAsync($"{_baseUrl}/api/v2/auth/login", content, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         var body = (await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false)).Trim();
-        var hasSessionCookie = _baseUri is not null
-            && _cookies.GetCookies(_baseUri).Cast<Cookie>().Any(cookie => cookie.Name == "SID" && !string.IsNullOrWhiteSpace(cookie.Value));
-        if (body.Equals("Fails.", StringComparison.OrdinalIgnoreCase) || !hasSessionCookie)
+        if (body.Equals("Fails.", StringComparison.OrdinalIgnoreCase))
         {
-            throw new UnauthorizedAccessException("qBittorrent did not issue a valid WebUI session cookie; check the configured credentials and WebUI URL.");
+            throw new UnauthorizedAccessException("qBittorrent rejected the configured WebUI credentials.");
         }
 
+        // qBittorrent can return 204 without a SID cookie when WebUI authentication is
+        // disabled or bypassed for the Jellyfin client's network. In that case the next
+        // authenticated endpoint response is the authority on whether access is valid.
         _authenticated = true;
     }
 
