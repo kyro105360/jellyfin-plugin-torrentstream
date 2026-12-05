@@ -95,6 +95,18 @@ public sealed class QbittorrentSyncMonitor : IDisposable
             }
 
             var delta = await GetDeltaAsync(_rid, cancellationToken).ConfigureAwait(false);
+            if (delta.FullUpdate && !delta.HasTorrentSnapshot)
+            {
+                // qBittorrent may omit the torrents field from a full update when the
+                // list is empty. Confirm that state with the authoritative torrent list
+                // endpoint before allowing an empty snapshot to replace tracked records.
+                delta = delta with
+                {
+                    Torrents = await GetTorrentSnapshotAsync(cancellationToken).ConfigureAwait(false),
+                    HasTorrentSnapshot = true
+                };
+            }
+
             var roots = downloadRoots.Where(path => !string.IsNullOrWhiteSpace(path)).Select(NormalizePath).ToArray();
             var before = await _stateStore.SnapshotAsync(cancellationToken).ConfigureAwait(false);
             var previouslyTracked = new Dictionary<string, TrackedTorrent>(before.TrackedTorrents, StringComparer.OrdinalIgnoreCase);
@@ -263,25 +275,66 @@ public sealed class QbittorrentSyncMonitor : IDisposable
 
     private async Task<QbittorrentDelta> GetDeltaAsync(int rid, CancellationToken cancellationToken)
     {
+        using var response = await GetAuthenticatedResponseAsync(
+            $"/api/v2/sync/maindata?rid={rid.ToString(CultureInfo.InvariantCulture)}", cancellationToken).ConfigureAwait(false);
+        return await ParseDeltaAsync(response, rid, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<TorrentUpdate>> GetTorrentSnapshotAsync(CancellationToken cancellationToken)
+    {
+        using var response = await GetAuthenticatedResponseAsync("/api/v2/torrents/info", cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (document.RootElement.ValueKind != JsonValueKind.Array)
+        {
+            throw new InvalidDataException("qBittorrent torrent list response was not an array; the saved cursor was not advanced.");
+        }
+
+        var torrents = new List<TorrentUpdate>();
+        foreach (var element in document.RootElement.EnumerateArray())
+        {
+            if (element.ValueKind != JsonValueKind.Object
+                || string.IsNullOrWhiteSpace(GetString(element, "hash")))
+            {
+                throw new InvalidDataException("qBittorrent torrent list contained a malformed record; the saved cursor was not advanced.");
+            }
+
+            var torrent = ParseTorrentUpdate(GetString(element, "hash")!, element);
+            if (string.IsNullOrWhiteSpace(torrent.ContentPath))
+            {
+                throw new InvalidDataException($"qBittorrent torrent list omitted content_path for {torrent.Hash}; the saved cursor was not advanced.");
+            }
+
+            torrents.Add(torrent);
+        }
+
+        return torrents;
+    }
+
+    private async Task<HttpResponseMessage> GetAuthenticatedResponseAsync(string path, CancellationToken cancellationToken)
+    {
         if (!_authenticated)
         {
             await LoginAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        using var response = await _httpClient.GetAsync($"{_baseUrl}/api/v2/sync/maindata?rid={rid.ToString(CultureInfo.InvariantCulture)}", cancellationToken)
-            .ConfigureAwait(false);
+        var response = await _httpClient.GetAsync($"{_baseUrl}{path}", cancellationToken).ConfigureAwait(false);
         if (response.StatusCode is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden))
         {
-            return await ParseDeltaAsync(response, rid, cancellationToken).ConfigureAwait(false);
+            return response;
         }
 
+        response.Dispose();
         _authenticated = false;
         await LoginAsync(cancellationToken).ConfigureAwait(false);
-        using (var retryResponse = await _httpClient.GetAsync($"{_baseUrl}/api/v2/sync/maindata?rid={rid.ToString(CultureInfo.InvariantCulture)}", cancellationToken)
-                .ConfigureAwait(false))
+        response = await _httpClient.GetAsync($"{_baseUrl}{path}", cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
-            return await ParseDeltaAsync(retryResponse, rid, cancellationToken).ConfigureAwait(false);
+            _authenticated = false;
         }
+
+        return response;
     }
 
     private static async Task<QbittorrentDelta> ParseDeltaAsync(HttpResponseMessage response, int rid, CancellationToken cancellationToken)
@@ -310,7 +363,8 @@ public sealed class QbittorrentSyncMonitor : IDisposable
                     : throw new InvalidDataException("qBittorrent sync response had an invalid full_update flag.")
             : false;
         var torrents = new List<TorrentUpdate>();
-        if (root.TryGetProperty("torrents", out var torrentsElement))
+        var hasTorrentSnapshot = root.TryGetProperty("torrents", out var torrentsElement);
+        if (hasTorrentSnapshot)
         {
             if (torrentsElement.ValueKind != JsonValueKind.Object)
             {
@@ -332,11 +386,6 @@ public sealed class QbittorrentSyncMonitor : IDisposable
                 torrents.Add(ParseTorrentUpdate(property.Name, property.Value));
             }
         }
-        else if (fullUpdate)
-        {
-            throw new InvalidDataException("qBittorrent full update omitted the torrents collection.");
-        }
-
         var removedHashes = new List<string>();
         if (root.TryGetProperty("torrents_removed", out var removedElement))
         {
@@ -354,13 +403,13 @@ public sealed class QbittorrentSyncMonitor : IDisposable
                 .Select(value => value.GetString()!.ToLowerInvariant()));
         }
 
-        return new QbittorrentDelta(nextRid, fullUpdate, torrents, removedHashes);
+        return new QbittorrentDelta(nextRid, fullUpdate, hasTorrentSnapshot, torrents, removedHashes);
     }
 
     private async Task<TorrentUpdate> GetTorrentDetailsAsync(string hash, CancellationToken cancellationToken)
     {
-        using var response = await _httpClient.GetAsync($"{_baseUrl}/api/v2/torrents/info?hashes={Uri.EscapeDataString(hash)}", cancellationToken)
-            .ConfigureAwait(false);
+        using var response = await GetAuthenticatedResponseAsync(
+            $"/api/v2/torrents/info?hashes={Uri.EscapeDataString(hash)}", cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -533,7 +582,7 @@ public sealed class QbittorrentSyncMonitor : IDisposable
         _pollGate.Dispose();
     }
 
-    private sealed record QbittorrentDelta(int Rid, bool FullUpdate, IReadOnlyList<TorrentUpdate> Torrents, IReadOnlyList<string> RemovedHashes);
+    private sealed record QbittorrentDelta(int Rid, bool FullUpdate, bool HasTorrentSnapshot, IReadOnlyList<TorrentUpdate> Torrents, IReadOnlyList<string> RemovedHashes);
 
     private sealed class TorrentUpdate
     {
