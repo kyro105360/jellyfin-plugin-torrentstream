@@ -12,6 +12,7 @@ on:
       - 'imported-version-priority/**'
       - '.github/workflows/imported-version-priority.yml'
       - '.github/workflows/build.yml'
+      - 'Jellyfin.Plugin.TorrentStream.csproj'
   pull_request:
   workflow_dispatch:
 
