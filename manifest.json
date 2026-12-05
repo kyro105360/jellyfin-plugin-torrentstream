@@ -112,5 +112,23 @@
         "changelog": "Experimental build; requires Jellyfin 12.4 and opt-in environment configuration."
       }
     ]
+  },
+  {
+    "guid": "9ac46a07-49d2-4678-9fd1-319dc672a195",
+    "name": "Imported Version Priority",
+    "description": "Set the primary linked movie and episode versions by configured path priority.",
+    "overview": "Prefer imported media paths over download paths.",
+    "owner": "kyro105360",
+    "category": "General",
+    "versions": [
+      {
+        "version": "0.1.1.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/imported-version-priority-v0.1.1.1/ImportedVersionPriority-0.1.1.1.zip",
+        "checksum": "15b71d3039e07670b47adda49c007e59",
+        "timestamp": "2026-12-05T07:07:01Z",
+        "changelog": "Prefer existing imported files over download paths when selecting primary Jellyfin movie and episode versions."
+      }
+    ]
   }
 ]
