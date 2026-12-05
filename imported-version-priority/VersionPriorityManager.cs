@@ -76,6 +76,8 @@ public sealed class VersionPriorityManager
 
             await QueuePriorityRepairsAsync(videos, paths, configuration, cancellationToken).ConfigureAwait(false);
             await ProcessPendingRepairsAsync(itemTypes, paths, cancellationToken).ConfigureAwait(false);
+            await QueueMissingOrphanRepairsAsync(paths, cancellationToken).ConfigureAwait(false);
+            await ProcessPendingRepairsAsync(itemTypes, paths, cancellationToken).ConfigureAwait(false);
             await CompleteTorrentRemovalsAsync(paths, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -95,8 +97,6 @@ public sealed class VersionPriorityManager
             .Select(torrent => torrent.ContentPath)
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .ToArray();
-        var hasAccessibleConfiguredMedia = videos.Any(item => File.Exists(item.Path) && GetRank(item.Path, paths) >= 0);
-
         foreach (var group in videos
             .Select(video => (Video: video, Key: GetMergeKey(video)))
             .Where(entry => entry.Key is not null)
@@ -109,7 +109,7 @@ public sealed class VersionPriorityManager
                     && !File.Exists(item.Path)
                     && (_qbittorrent.HasRecentSuccessfulPoll || removalRoots.Any(root => QbittorrentSyncMonitor.IsWithinPath(item.Path, root)))
                     && !activeTorrentRoots.Any(root => QbittorrentSyncMonitor.IsWithinPath(item.Path, root))
-                    && CanSafelyConfirmMissing(item.Path, paths, removalRoots, hasAccessibleConfiguredMedia))
+                    && CanSafelyConfirmMissing(item.Path, paths, removalRoots))
                 .ToArray();
             if (staleSources.Length == 0)
             {
@@ -125,7 +125,7 @@ public sealed class VersionPriorityManager
             && !File.Exists(video.Path)
             && (_qbittorrent.HasRecentSuccessfulPoll || removalRoots.Any(root => QbittorrentSyncMonitor.IsWithinPath(video.Path, root)))
             && !activeTorrentRoots.Any(root => QbittorrentSyncMonitor.IsWithinPath(video.Path, root))
-            && CanSafelyConfirmMissing(video.Path, paths, removalRoots, hasAccessibleConfiguredMedia)))
+            && CanSafelyConfirmMissing(video.Path, paths, removalRoots)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var related = GetRelatedGroup(stale, videos);
@@ -214,9 +214,203 @@ public sealed class VersionPriorityManager
         foreach (var (journalId, repair) in state.PendingGroupRepairs.ToArray())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await RepairGroupAsync(repair, itemTypes, paths, cancellationToken).ConfigureAwait(false);
+            if (repair.Key.StartsWith("orphan:", StringComparison.Ordinal))
+            {
+                await RemoveMissingOrphanItemAsync(repair.ItemIds[0], paths, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await RepairGroupAsync(repair, itemTypes, paths, cancellationToken).ConfigureAwait(false);
+            }
+
             await _stateStore.UpdateAsync(current => current.PendingGroupRepairs.Remove(journalId), cancellationToken).ConfigureAwait(false);
             _logger.LogInformation("Completed journaled version repair {RepairKey}", repair.Key);
+        }
+    }
+
+    private async Task QueueMissingOrphanRepairsAsync(IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        var state = await _stateStore.SnapshotAsync(cancellationToken).ConfigureAwait(false);
+        var pendingRemovalRoots = state.PendingTorrentRemovals.Values
+            .Select(removal => removal.ContentPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .ToArray();
+        var activeTorrentRoots = state.TrackedTorrents.Values
+            .Select(torrent => torrent.ContentPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .ToArray();
+        var recentSync = _qbittorrent.HasRecentSuccessfulPoll;
+        if (!recentSync && pendingRemovalRoots.Length == 0)
+        {
+            return;
+        }
+
+        var items = GetLibraryItems();
+        foreach (var item in items.OrderByDescending(candidate => candidate.Path?.Length ?? 0))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var itemPath = item.Path;
+            if (item is Movie or Episode
+                || string.IsNullOrWhiteSpace(itemPath)
+                || GetRank(itemPath, paths) <= 0
+                || File.Exists(itemPath)
+                || Directory.Exists(itemPath)
+                || IsPathProtectedByTorrent(itemPath, activeTorrentRoots)
+                || (!recentSync && !pendingRemovalRoots.Any(root => IsPathRelated(itemPath, root)))
+                || !CanSafelyConfirmMissing(itemPath, paths, pendingRemovalRoots))
+            {
+                continue;
+            }
+
+            // Movie and episode rows are repaired as version groups above. This pass
+            // covers the remaining Jellyfin rows, including Series, Season, and extras.
+            await QueueRepairAsync($"orphan:{item.Id:N}", [item.Id], forceMergeSurvivors: false, cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private async Task RemoveMissingOrphanItemAsync(Guid itemId, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        var item = _libraryManager.GetItemById<BaseItem>(itemId);
+        if (item is null)
+        {
+            return;
+        }
+
+        var itemPath = item.Path;
+        if (string.IsNullOrWhiteSpace(itemPath)
+            || GetRank(itemPath, paths) <= 0
+            || File.Exists(itemPath)
+            || Directory.Exists(itemPath))
+        {
+            return;
+        }
+
+        var state = await _stateStore.SnapshotAsync(cancellationToken).ConfigureAwait(false);
+        var pendingRemovalRoots = state.PendingTorrentRemovals.Values
+            .Select(removal => removal.ContentPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .ToArray();
+        if (!_qbittorrent.HasRecentSuccessfulPoll
+            && !pendingRemovalRoots.Any(root => IsPathRelated(itemPath, root)))
+        {
+            throw new InvalidOperationException($"qBittorrent no longer provides recent removal evidence for stale Jellyfin item {itemPath}.");
+        }
+
+        var activeTorrentRoots = state.TrackedTorrents.Values
+            .Select(torrent => torrent.ContentPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .ToArray();
+        if (IsPathProtectedByTorrent(itemPath, activeTorrentRoots))
+        {
+            return;
+        }
+
+        var allItems = GetLibraryItems();
+        if (!CanSafelyConfirmMissing(itemPath, paths, pendingRemovalRoots))
+        {
+            throw new InvalidOperationException($"Missing Jellyfin item path cannot yet be confirmed safe to remove: {itemPath}");
+        }
+
+        if (item is Folder folder && folder.GetRecursiveChildren(false)
+            .Any(child => !string.IsNullOrWhiteSpace(child.Path)
+                && (File.Exists(child.Path) || Directory.Exists(child.Path))))
+        {
+            _logger.LogWarning("Retaining missing Jellyfin container {Name} because it still has an existing child path", item.Name);
+            return;
+        }
+
+        if (item is Video video && video.LocalAlternateVersions.Any(File.Exists))
+        {
+            _logger.LogWarning("Retaining missing Jellyfin item {Name} because a local alternate version still exists", item.Name);
+            return;
+        }
+
+        var relatedVideos = new List<Video>();
+        if (item is Video staleVideo)
+        {
+            var rootId = staleVideo.PrimaryVersionId ?? staleVideo.Id;
+            relatedVideos = allItems.OfType<Video>()
+                .Where(candidate => candidate.Id == rootId || candidate.PrimaryVersionId == rootId)
+                .ToList();
+            var primary = relatedVideos.FirstOrDefault(candidate => candidate.Id == rootId)
+                ?? _libraryManager.GetItemById<Video>(rootId);
+            if (primary is not null)
+            {
+                relatedVideos.Add(primary);
+                foreach (var link in primary.LinkedAlternateVersions.Where(link => link.ItemId.HasValue))
+                {
+                    var linked = allItems.OfType<Video>().FirstOrDefault(candidate => candidate.Id == link.ItemId!.Value)
+                        ?? _libraryManager.GetItemById<Video>(link.ItemId!.Value);
+                    if (linked is not null)
+                    {
+                        relatedVideos.Add(linked);
+                    }
+                }
+            }
+
+            relatedVideos.Add(staleVideo);
+            relatedVideos = relatedVideos.DistinctBy(candidate => candidate.Id).ToList();
+            foreach (var candidate in relatedVideos.Where(candidate => candidate.PrimaryVersionId.HasValue
+                || candidate.LinkedAlternateVersions.Length > 0))
+            {
+                candidate.SetPrimaryVersionId(null);
+                candidate.LinkedAlternateVersions = Array.Empty<LinkedChild>();
+                await candidate.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
+            }
+
+            var replacement = SelectPreferred(relatedVideos.Where(candidate => candidate.Id != staleVideo.Id).ToArray(), paths);
+            if (replacement is not null)
+            {
+                await _libraryManager.RerouteLinkedChildReferencesAsync(staleVideo.Id, replacement.Id).ConfigureAwait(false);
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (File.Exists(itemPath) || Directory.Exists(itemPath))
+        {
+            return;
+        }
+
+        _logger.LogInformation("Removing stale Jellyfin item {Name} at {Path}; file deletion is disabled", item.Name, itemPath);
+        _libraryManager.DeleteItem(item, new DeleteOptions
+        {
+            DeleteFileLocation = false,
+            DeleteFromExternalProvider = false
+        });
+
+        if (_libraryManager.GetItemById<BaseItem>(itemId) is not null)
+        {
+            throw new InvalidOperationException($"Jellyfin still has a stale orphan row after deletion was requested: {itemPath}");
+        }
+
+        if (item is Video linkedVideo)
+        {
+            var survivorIds = relatedVideos.Where(candidate => candidate.Id != linkedVideo.Id)
+                .Select(candidate => candidate.Id)
+                .ToHashSet();
+            var survivors = GetLibraryItems().OfType<Video>()
+                .Where(candidate => survivorIds.Contains(candidate.Id) && File.Exists(candidate.Path))
+                .ToArray();
+            if (survivors.Length > 1)
+            {
+                await _videoVersionMerger.MergeAsync(survivors.Select(candidate => candidate.Id).ToArray(), cancellationToken).ConfigureAwait(false);
+                survivors = GetLibraryItems().OfType<Video>().Where(candidate => survivorIds.Contains(candidate.Id)).ToArray();
+                var primary = FindPrimary(survivors);
+                if (primary is null)
+                {
+                    throw new InvalidOperationException($"Jellyfin merge returned without a primary for orphan repair {itemId}.");
+                }
+
+                var preferred = SelectPreferred(survivors, paths);
+                if (preferred is not null && preferred.Id != primary.Id)
+                {
+                    await SetPrimaryCoreAsync(primary, preferred, survivors, cancellationToken).ConfigureAwait(false);
+                    survivors = GetLibraryItems().OfType<Video>().Where(candidate => survivorIds.Contains(candidate.Id)).ToArray();
+                }
+            }
+
+            await VerifyGroupAsync(survivors, paths, survivors.Length > 1, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -254,12 +448,10 @@ public sealed class VersionPriorityManager
             .Select(torrent => torrent.ContentPath)
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .ToArray();
-        var hasAccessibleConfiguredMedia = videos.Any(item => File.Exists(item.Path) && GetRank(item.Path, paths) >= 0);
         foreach (var missingDownload in candidates.Where(item => GetRank(item.Path, paths) > 0 && !File.Exists(item.Path)))
         {
             if (activeTorrentRoots.Any(root => QbittorrentSyncMonitor.IsWithinPath(missingDownload.Path, root))
-                || !CanSafelyConfirmMissing(missingDownload.Path, paths, pendingRemovalRoots,
-                    hasAccessibleConfiguredMedia))
+                || !CanSafelyConfirmMissing(missingDownload.Path, paths, pendingRemovalRoots))
             {
                 throw new InvalidOperationException($"Missing download path cannot yet be confirmed safe to remove from Jellyfin: {missingDownload.Path}");
             }
@@ -434,8 +626,7 @@ public sealed class VersionPriorityManager
             foreach (var stale in videos.Where(video => QbittorrentSyncMonitor.IsWithinPath(video.Path, removal.ContentPath)
                 && !File.Exists(video.Path)
                 && GetRank(video.Path, paths) > 0
-                && CanSafelyConfirmMissing(video.Path, paths, [removal.ContentPath],
-                    videos.Any(item => File.Exists(item.Path) && GetRank(item.Path, paths) >= 0))))
+                && CanSafelyConfirmMissing(video.Path, paths, [removal.ContentPath])))
             {
                 var related = GetRelatedGroup(stale, videos);
                 var survivor = related.FirstOrDefault(item => File.Exists(item.Path));
@@ -529,8 +720,7 @@ public sealed class VersionPriorityManager
     private static bool CanSafelyConfirmMissing(
         string itemPath,
         IReadOnlyList<string> pathRoots,
-        IReadOnlyList<string> removalRoots,
-        bool anotherConfiguredRootHasLiveFiles = false)
+        IReadOnlyList<string> removalRoots)
     {
         var rank = GetRank(itemPath, pathRoots);
         if (rank <= 0 || File.Exists(itemPath) || !Directory.Exists(pathRoots[rank]))
@@ -542,7 +732,25 @@ public sealed class VersionPriorityManager
         var confirmationPath = knownRemoval is not null
             ? Path.GetDirectoryName(knownRemoval)
             : Path.GetDirectoryName(itemPath);
-        return (!string.IsNullOrWhiteSpace(confirmationPath) && Directory.Exists(confirmationPath)) || anotherConfiguredRootHasLiveFiles;
+        while (!string.IsNullOrWhiteSpace(confirmationPath)
+            && QbittorrentSyncMonitor.IsWithinPath(confirmationPath, pathRoots[rank]))
+        {
+            if (Directory.Exists(confirmationPath))
+            {
+                return true;
+            }
+
+            if (string.Equals(confirmationPath, pathRoots[rank], OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            confirmationPath = Path.GetDirectoryName(confirmationPath);
+        }
+
+        return false;
     }
 
     private static bool AreInOneVersionGroup(IReadOnlyList<Video> videos)
@@ -592,6 +800,22 @@ public sealed class VersionPriorityManager
             .Where(video => !string.IsNullOrWhiteSpace(video.Path))
             .ToList();
     }
+
+    private List<BaseItem> GetLibraryItems()
+        => _libraryManager.GetItemList(new InternalItemsQuery
+            {
+                IsVirtualItem = false,
+                Recursive = true
+            })
+            .Where(item => !string.IsNullOrWhiteSpace(item.Path))
+            .ToList();
+
+    private static bool IsPathRelated(string path, string root)
+        => QbittorrentSyncMonitor.IsWithinPath(path, root)
+            || QbittorrentSyncMonitor.IsWithinPath(root, path);
+
+    private static bool IsPathProtectedByTorrent(string itemPath, IReadOnlyList<string> torrentRoots)
+        => torrentRoots.Any(root => IsPathRelated(itemPath, root));
 
     private async Task SetPrimaryCoreAsync(Video oldPrimary, Video newPrimary, IReadOnlyList<Video> versions, CancellationToken cancellationToken)
     {
