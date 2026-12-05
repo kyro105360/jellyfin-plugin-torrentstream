@@ -331,9 +331,8 @@ public sealed class VersionPriorityManager
         {
             await _videoVersionMerger.MergeAsync(survivors.Select(video => video.Id).ToArray(), cancellationToken).ConfigureAwait(false);
             videos = GetVideos(itemTypes);
-            survivors = survivors.Select(video => _libraryManager.GetItemById<Video>(video.Id))
-                .Where(video => video is not null)
-                .Cast<Video>()
+            var survivorIds = survivors.Select(video => video.Id).ToHashSet();
+            survivors = videos.Where(video => survivorIds.Contains(video.Id))
                 .ToArray();
             var primary = FindPrimary(survivors);
             if (primary is null)
@@ -341,9 +340,7 @@ public sealed class VersionPriorityManager
                 throw new InvalidOperationException($"Jellyfin merge returned without a primary for repair {repair.Key}.");
             }
 
-            var linked = _libraryManager.GetLinkedAlternateVersions(primary)
-                .Append(primary)
-                .DistinctBy(video => video.Id)
+            var linked = survivors
                 .Where(video => File.Exists(video.Path))
                 .ToArray();
             var preferred = SelectPreferred(linked, paths);
@@ -351,6 +348,11 @@ public sealed class VersionPriorityManager
             {
                 await SetPrimaryCoreAsync(primary, preferred, linked, cancellationToken).ConfigureAwait(false);
             }
+
+            // GetItemById is cache-first in Jellyfin. Requery the repository-backed list
+            // after writes so verification sees the state that was actually persisted.
+            videos = GetVideos(itemTypes);
+            survivors = videos.Where(video => survivorIds.Contains(video.Id)).ToArray();
         }
 
         await VerifyGroupAsync(survivors, paths, expectMergedGroup, cancellationToken).ConfigureAwait(false);
@@ -359,10 +361,9 @@ public sealed class VersionPriorityManager
     private Task VerifyGroupAsync(IReadOnlyList<Video> expected, IReadOnlyList<string> paths, bool expectMergedGroup, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var current = expected.Select(video => _libraryManager.GetItemById<Video>(video.Id))
-            .Where(video => video is not null)
-            .Cast<Video>()
-            .ToArray();
+        // The caller passes a fresh GetItemList snapshot after each repository mutation.
+        // Re-resolving these IDs with GetItemById can return cache-stale alternate links.
+        var current = expected.ToArray();
         if (!expectMergedGroup)
         {
             foreach (var item in current)
@@ -396,7 +397,12 @@ public sealed class VersionPriorityManager
             throw new InvalidOperationException("The repaired version group has no resolvable Jellyfin primary.");
         }
 
-        var actual = _libraryManager.GetLinkedAlternateVersions(primary).Append(primary)
+        var linkedIds = primary.LinkedAlternateVersions
+            .Where(link => link.ItemId.HasValue)
+            .Select(link => link.ItemId!.Value)
+            .ToHashSet();
+        var actual = current
+            .Where(video => video.Id == primary.Id || video.PrimaryVersionId == primary.Id || linkedIds.Contains(video.Id))
             .Where(video => File.Exists(video.Path))
             .Select(video => video.Id)
             .ToHashSet();
