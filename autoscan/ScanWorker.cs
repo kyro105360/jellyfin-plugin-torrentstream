@@ -4,6 +4,7 @@ using MediaBrowser.Controller.Providers;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Model.IO;
+using Jellyfin.Data.Enums;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -18,6 +19,7 @@ public sealed class ScanWorker : BackgroundService
     private readonly ITaskManager _tasks;
     private readonly ILogger<ScanWorker> _log;
     private readonly Dictionary<Guid, HashSet<string>> _previous = new();
+    private readonly HashSet<Guid> _reconciled = new();
     private int _subtitleSearchPending;
 
     public ScanWorker(ILibraryManager library, IProviderManager providers,
@@ -126,13 +128,23 @@ public sealed class ScanWorker : BackgroundService
 
                 var current = PathSnapshot.Read(locations, extensions, ct);
                 var old = _previous.GetValueOrDefault(id) ?? new HashSet<string>(PathSnapshot.Comparer);
-                if (current.SetEquals(old)) {
+                var changed = !current.SetEquals(old);
+                if (!changed && _reconciled.Contains(id)) {
                     _previous[id] = current;
                     continue;
                 }
                 if (library.RefreshProgress is double progress && progress < 100) continue;
                 var item = _library.GetItemById(id);
                 if (item is null || item.GetRefreshProgress() is double running && running < 100) continue;
+
+                // Reconcile once on startup even when the current snapshot is empty. This removes
+                // stale database records left by earlier scans or a server restart.
+                if (!changed && item is CollectionFolder collection) {
+                    ReconcileMissingItems(collection, locations, current, extensions);
+                    _reconciled.Add(id);
+                    _previous[id] = current;
+                    continue;
+                }
 
                 var newPaths = current.Except(old, PathSnapshot.Comparer).ToArray();
                 // An empty location can be configured before Jellyfin registers its physical folder.
@@ -157,6 +169,9 @@ public sealed class ScanWorker : BackgroundService
                 // Native targeted refresh, awaited so this worker cannot overlap
                 // its own scans. Only server shutdown cancels an ongoing refresh.
                 await _providers.RefreshFullItem(item, options, ct);
+                if (item is CollectionFolder collection)
+                    ReconcileMissingItems(collection, locations, current, extensions);
+                _reconciled.Add(id);
                 if (fetchSubtitles && Volatile.Read(ref _subtitleSearchPending) == 0
                     && newPaths.Any(path => _library.FindByPath(path, false) is Movie or Episode))
                 {
@@ -172,7 +187,63 @@ public sealed class ScanWorker : BackgroundService
         }
 
         foreach (var id in _previous.Keys.Where(id => !live.Contains(id)).ToArray()) _previous.Remove(id);
+        foreach (var id in _reconciled.Where(id => !live.Contains(id)).ToArray()) _reconciled.Remove(id);
         if (!matched) _log.LogDebug("AutoScan: no matching download libraries");
+    }
+
+    private void ReconcileMissingItems(CollectionFolder collection, HashSet<string> roots,
+        HashSet<string> current, HashSet<string> extensions)
+    {
+        var items = _library.GetItemList(new InternalItemsQuery {
+            ParentId = collection.Id,
+            Recursive = true,
+            IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode, BaseItemKind.Video, BaseItemKind.Series, BaseItemKind.Season],
+            IncludeAlternateVersions = true,
+            IncludeOwnedItems = true
+        });
+
+        int removedVideos = 0;
+        foreach (var video in items.OfType<Video>()) {
+            var path = video.Path;
+            if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)
+                || !extensions.Contains(Path.GetExtension(path))
+                || !roots.Any(root => PathSnapshot.IsUnderRoot(path, root)))
+                continue;
+
+            var normalized = PathSnapshot.Normalize(path);
+            // A successful full snapshot and a second existence check guard against transient
+            // directory errors and races. DeleteFileLocation=false ensures the plugin never removes
+            // media files even if a path reappears between these checks.
+            if (current.Contains(normalized) || _fileSystem.FileExists(path)) continue;
+
+            _log.LogInformation("AutoScan removing missing library item {Name} ({Path})",
+                video.Name ?? video.GetType().Name, path);
+            _library.DeleteItem(video, new DeleteOptions { DeleteFileLocation = false });
+            removedVideos++;
+        }
+
+        int removedFolders = 0;
+        foreach (var folder in items.OfType<Folder>()
+            .Where(folder => folder is not CollectionFolder && !string.IsNullOrWhiteSpace(folder.Path)
+                && Path.IsPathFullyQualified(folder.Path)
+                && roots.Any(root => PathSnapshot.IsUnderRoot(folder.Path, root))
+                && !Directory.Exists(folder.Path))
+            .OrderByDescending(folder => folder.Path!.Length))
+        {
+            var stored = _library.GetItemById(folder.Id) as Folder;
+            if (stored is null || stored.GetRecursiveChildren(false).OfType<Video>()
+                .Any(video => !string.IsNullOrWhiteSpace(video.Path) && _fileSystem.FileExists(video.Path)))
+                continue;
+
+            _log.LogInformation("AutoScan removing missing empty folder {Name} ({Path})",
+                stored.Name ?? stored.GetType().Name, stored.Path ?? string.Empty);
+            _library.DeleteItem(stored, new DeleteOptions { DeleteFileLocation = false });
+            removedFolders++;
+        }
+
+        if (removedVideos > 0 || removedFolders > 0)
+            _log.LogInformation("AutoScan stale-item cleanup complete: {Videos} videos, {Folders} folders removed",
+                removedVideos, removedFolders);
     }
 
     private static bool HasUnregisteredRoot(CollectionFolder folder, HashSet<string> locations, string[] newPaths)
