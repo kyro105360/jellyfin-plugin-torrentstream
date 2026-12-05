@@ -1,0 +1,141 @@
+name: Build Imported Version Priority
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'imported-version-priority/**'
+      - '.github/workflows/imported-version-priority.yml'
+  pull_request:
+    paths:
+      - 'imported-version-priority/**'
+      - '.github/workflows/imported-version-priority.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Set plugin version
+        id: version
+        shell: bash
+        run: echo "version=0.1.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - name: Build plugin
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          dotnet build imported-version-priority/Jellyfin.Plugin.ImportedVersionPriority.csproj -c Release -o build-imported-version-priority \
+            -p:Version="$VERSION" -p:AssemblyVersion="$VERSION" -p:FileVersion="$VERSION"
+      - name: Package plugin
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist-imported-version-priority
+          zip -j "dist-imported-version-priority/ImportedVersionPriority-${VERSION}.zip" build-imported-version-priority/Jellyfin.Plugin.ImportedVersionPriority.dll
+          unzip -t "dist-imported-version-priority/ImportedVersionPriority-${VERSION}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin-Imported-Version-Priority
+          path: dist-imported-version-priority/*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: imported-version-priority-release-main
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: Jellyfin-Imported-Version-Priority
+          path: dist-imported-version-priority
+      - name: Publish GitHub release
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="ImportedVersionPriority-${VERSION}.zip"
+          tag="imported-version-priority-v${VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            mkdir -p existing
+            gh release download "$tag" --pattern "$asset" --dir existing
+            cmp "dist-imported-version-priority/$asset" "existing/$asset"
+          else
+            gh release create "$tag" "dist-imported-version-priority/$asset" \
+              --target "$GITHUB_SHA" --title "Imported Version Priority $VERSION" \
+              --notes "Jellyfin 12.4 plugin that selects primary movie and episode versions by configured path priority." \
+              --prerelease --latest=false
+          fi
+      - name: Generate or update Jellyfin manifest
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          version = os.environ['VERSION']
+          repo = os.environ['GITHUB_REPOSITORY']
+          asset = f'ImportedVersionPriority-{version}.zip'
+          guid = '9ac46a07-49d2-4678-9fd1-319dc672a195'
+          path = Path('manifest.json')
+          catalog = json.loads(path.read_text()) if path.exists() else []
+          plugin = next((item for item in catalog if item['guid'].lower() == guid), None)
+          if plugin is None:
+              plugin = {
+                  'guid': guid,
+                  'name': 'Imported Version Priority',
+                  'description': 'Set the primary linked movie and episode versions by configured path priority.',
+                  'overview': 'Prefer imported media paths over download paths.',
+                  'owner': repo.split('/')[0],
+                  'category': 'General',
+                  'versions': []
+              }
+              catalog.append(plugin)
+          entry = {
+              'version': version,
+              'targetAbi': '12.4.0.0',
+              'sourceUrl': f'https://github.com/{repo}/releases/download/imported-version-priority-v{version}/{asset}',
+              'checksum': hashlib.md5((Path('dist-imported-version-priority') / asset).read_bytes()).hexdigest(),
+              'timestamp': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'changelog': 'Prefer existing imported files over download paths when selecting primary Jellyfin movie and episode versions.'
+          }
+          plugin['versions'] = [entry] + [item for item in plugin['versions'] if item['version'] != version]
+          plugin['versions'].sort(key=lambda item: tuple(map(int, item['version'].split('.'))), reverse=True)
+          path.write_text(json.dumps(catalog, indent=2) + '\n')
+          PY
+          python3 -m json.tool manifest.json >/dev/null
+      - name: Commit updated manifest
+        shell: bash
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add manifest.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish Imported Version Priority $VERSION manifest [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi

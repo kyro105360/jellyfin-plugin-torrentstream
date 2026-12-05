@@ -9,6 +9,9 @@ on:
       - '.github/workflows/autoscan.yml'
       - 'seerrstream/**'
       - '.github/workflows/seerrstream.yml'
+      - 'imported-version-priority/**'
+      - '.github/workflows/imported-version-priority.yml'
+      - '.github/workflows/build.yml'
   pull_request:
   workflow_dispatch:
 

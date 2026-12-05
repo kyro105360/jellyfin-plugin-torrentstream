@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Imported Version Priority</title>
+</head>
+<body>
+    <div data-role="page" class="page type-interior pluginConfigurationPage importedVersionPriorityConfigurationPage" data-require="emby-input,emby-button">
+        <div data-role="content">
+            <div class="content-primary">
+                <form class="importedVersionPriorityConfigurationPage">
+                    <div class="sectionTitleContainer flex align-items-center">
+                        <h2 class="sectionTitle">Imported Version Priority</h2>
+                    </div>
+
+                    <p>Path prefixes are checked from top to bottom. Matching movies and episodes across configured roots can be grouped, and the version under the highest-priority path becomes the primary version.</p>
+                    <p>Defaults prefer <code>/data/media</code> over <code>/data/downloads</code>. A download-only item remains unchanged. This does not remove files or stop seeding.</p>
+
+                    <label class="checkboxContainer">
+                        <input is="emby-checkbox" type="checkbox" id="enabled" />
+                        <span>Enable imported version priority</span>
+                    </label>
+
+                    <label class="checkboxContainer">
+                        <input is="emby-checkbox" type="checkbox" id="mergeAcrossPriorities" />
+                        <span>Automatically group matching items found under different configured path priorities</span>
+                    </label>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="pathPriority">Path prefixes, one per line, highest priority first</label>
+                        <textarea is="emby-textarea" id="pathPriority" rows="5"></textarea>
+                    </div>
+
+                    <div class="checkboxList">
+                        <label class="checkboxContainer">
+                            <input is="emby-checkbox" type="checkbox" id="prioritizeMovies" />
+                            <span>Apply to movies</span>
+                        </label>
+                        <label class="checkboxContainer">
+                            <input is="emby-checkbox" type="checkbox" id="prioritizeEpisodes" />
+                            <span>Apply to TV episodes</span>
+                        </label>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="scanInterval">Fallback scan interval (minutes)</label>
+                        <input is="emby-input" type="number" id="scanInterval" min="1" max="1440" />
+                        <div class="fieldDescription">Newly added movies and episodes also trigger a scan after a short settling delay.</div>
+                    </div>
+
+                    <button is="emby-button" type="button" class="raised button-submit block" id="save"><span>Save</span></button>
+                </form>
+            </div>
+        </div>
+        <script type="text/javascript">
+            const pluginId = '9ac46a07-49d2-4678-9fd1-319dc672a195';
+
+            function loadConfig(config) {
+                document.querySelector('#enabled').checked = config.Enabled !== false;
+                document.querySelector('#pathPriority').value = (config.PathPriority || ['/data/media', '/data/downloads']).join('\n');
+                document.querySelector('#mergeAcrossPriorities').checked = config.MergeAcrossPriorities !== false;
+                document.querySelector('#prioritizeMovies').checked = config.PrioritizeMovies !== false;
+                document.querySelector('#prioritizeEpisodes').checked = config.PrioritizeEpisodes !== false;
+                document.querySelector('#scanInterval').value = config.ScanIntervalMinutes || 15;
+            }
+
+            ApiClient.getPluginConfiguration(pluginId).then(loadConfig);
+
+            document.querySelector('#save').addEventListener('click', function () {
+                ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    config.Enabled = document.querySelector('#enabled').checked;
+                    config.PathPriority = document.querySelector('#pathPriority').value
+                        .split(/\r?\n/).map(path => path.trim()).filter(Boolean);
+                    config.MergeAcrossPriorities = document.querySelector('#mergeAcrossPriorities').checked;
+                    config.PrioritizeMovies = document.querySelector('#prioritizeMovies').checked;
+                    config.PrioritizeEpisodes = document.querySelector('#prioritizeEpisodes').checked;
+                    config.ScanIntervalMinutes = Math.max(1, Math.min(1440, Number(document.querySelector('#scanInterval').value) || 15));
+                    ApiClient.updatePluginConfiguration(pluginId, config).then(Dashboard.processPluginConfigurationUpdateResult);
+                });
+            });
+        </script>
+    </div>
+</body>
+</html>

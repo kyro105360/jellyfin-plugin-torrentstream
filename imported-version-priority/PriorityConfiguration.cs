@@ -1,0 +1,21 @@
+using MediaBrowser.Model.Plugins;
+
+namespace Jellyfin.Plugin.ImportedVersionPriority;
+
+public sealed class PriorityConfiguration : BasePluginConfiguration
+{
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Path prefixes in priority order, highest priority first.</summary>
+    public string[] PathPriority { get; set; } = ["/data/media", "/data/downloads"];
+
+    /// <summary>Automatically link matching items when they span configured path priorities.</summary>
+    public bool MergeAcrossPriorities { get; set; } = true;
+
+    public bool PrioritizeMovies { get; set; } = true;
+
+    public bool PrioritizeEpisodes { get; set; } = true;
+
+    /// <summary>Fallback full-library reconciliation interval, in minutes.</summary>
+    public int ScanIntervalMinutes { get; set; } = 15;
+}
