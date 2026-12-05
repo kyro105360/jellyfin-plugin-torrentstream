@@ -156,7 +156,7 @@ public sealed class VersionPriorityWorker : BackgroundService
 
     private void OnItemChanged(object? sender, ItemChangeEventArgs eventArgs)
     {
-        if (eventArgs.Item is Movie or Episode)
+        if (eventArgs.Item is Movie or Episode or Series or Season)
         {
             _signals.Writer.TryWrite(0);
         }
@@ -167,7 +167,7 @@ public sealed class VersionPriorityWorker : BackgroundService
         const ItemUpdateType relevantUpdates = ItemUpdateType.MetadataImport
             | ItemUpdateType.MetadataDownload
             | ItemUpdateType.MetadataEdit;
-        if (eventArgs.Item is (Movie or Episode) && (eventArgs.UpdateReason & relevantUpdates) != 0)
+        if (eventArgs.Item is (Movie or Episode or Series or Season) && (eventArgs.UpdateReason & relevantUpdates) != 0)
         {
             _signals.Writer.TryWrite(0);
         }
