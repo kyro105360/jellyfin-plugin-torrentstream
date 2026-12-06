@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>SeerrStream</title>
+</head>
+<body>
+    <div data-role="page" class="page type-interior pluginConfigurationPage seerrStreamConfigurationPage" data-require="emby-input,emby-button">
+        <div data-role="content">
+            <div class="content-primary">
+                <form class="seerrStreamConfigurationPage">
+                    <div class="sectionTitleContainer flex align-items-center">
+                        <h2 class="sectionTitle">SeerrStream</h2>
+                    </div>
+
+                    <p>When Jellyfin removes a movie, episode, season, or series, SeerrStream asks Radarr or Sonarr to rescan that title, then runs Seerr's availability sync. This clears stale availability after the Arr refresh completes. Work is coalesced, journaled and retried. The existing Movies and Shows libraries stay unchanged.</p>
+
+                    <label class="checkboxContainer">
+                        <input is="emby-checkbox" type="checkbox" id="enableDeletionSync" />
+                        <span>Synchronize Jellyfin removals with Radarr, Sonarr, and Seerr</span>
+                    </label>
+
+                    <h3>Radarr</h3>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="radarrUrl">Radarr URL reachable from Jellyfin</label>
+                        <input is="emby-input" type="url" id="radarrUrl" />
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="radarrApiKey">Radarr API key</label>
+                        <input is="emby-input" type="password" id="radarrApiKey" autocomplete="new-password" />
+                    </div>
+
+                    <h3>Sonarr</h3>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="sonarrUrl">Sonarr URL reachable from Jellyfin</label>
+                        <input is="emby-input" type="url" id="sonarrUrl" />
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="sonarrApiKey">Sonarr API key</label>
+                        <input is="emby-input" type="password" id="sonarrApiKey" autocomplete="new-password" />
+                    </div>
+
+                    <h3>Seerr</h3>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="jellyseerrUrl">Seerr URL reachable from Jellyfin</label>
+                        <input is="emby-input" type="url" id="jellyseerrUrl" />
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="jellyseerrApiKey">Seerr API key</label>
+                        <input is="emby-input" type="password" id="jellyseerrApiKey" autocomplete="new-password" />
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="removalDebounceSeconds">Removal event grouping delay (seconds)</label>
+                        <input is="emby-input" type="number" id="removalDebounceSeconds" min="1" max="120" />
+                        <div class="fieldDescription">Groups episode and season removals into one series rescan and one Seerr sync.</div>
+                    </div>
+
+                    <button is="emby-button" type="button" class="raised button-submit block" id="save"><span>Save</span></button>
+                </form>
+            </div>
+        </div>
+        <script type="text/javascript">
+            const pluginId = 'c9310b2a-7d94-4e0b-9ab4-86f49e283c11';
+
+            function loadConfig(config) {
+                document.querySelector('#enableDeletionSync').checked = config.EnableDeletionSync !== false;
+                document.querySelector('#radarrUrl').value = config.RadarrUrl || 'http://radarr:7878';
+                document.querySelector('#radarrApiKey').value = config.RadarrApiKey || '';
+                document.querySelector('#sonarrUrl').value = config.SonarrUrl || 'http://sonarr:8989';
+                document.querySelector('#sonarrApiKey').value = config.SonarrApiKey || '';
+                document.querySelector('#jellyseerrUrl').value = config.JellyseerrUrl || 'http://jellyseerr:5055';
+                document.querySelector('#jellyseerrApiKey').value = config.JellyseerrApiKey || '';
+                document.querySelector('#removalDebounceSeconds').value = config.RemovalDebounceSeconds || 20;
+            }
+
+            ApiClient.getPluginConfiguration(pluginId).then(loadConfig);
+
+            document.querySelector('#save').addEventListener('click', function () {
+                ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    config.EnableDeletionSync = document.querySelector('#enableDeletionSync').checked;
+                    config.RadarrUrl = document.querySelector('#radarrUrl').value.trim();
+                    config.RadarrApiKey = document.querySelector('#radarrApiKey').value.trim();
+                    config.SonarrUrl = document.querySelector('#sonarrUrl').value.trim();
+                    config.SonarrApiKey = document.querySelector('#sonarrApiKey').value.trim();
+                    config.JellyseerrUrl = document.querySelector('#jellyseerrUrl').value.trim();
+                    config.JellyseerrApiKey = document.querySelector('#jellyseerrApiKey').value.trim();
+                    config.RemovalDebounceSeconds = Math.max(1, Math.min(120,
+                        Number(document.querySelector('#removalDebounceSeconds').value) || 20));
+                    ApiClient.updatePluginConfiguration(pluginId, config).then(Dashboard.processPluginConfigurationUpdateResult);
+                });
+            });
+        </script>
+    </div>
+</body>
+</html>

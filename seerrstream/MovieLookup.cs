@@ -39,6 +39,21 @@ internal sealed class MovieLookup(ILibraryManager library, IUserManager users, I
         return false;
     }
 
+    public Task<bool?> ValidateExisting(Guid userId, int tmdbId, Guid itemId, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return Task.FromResult<bool?>(null);
+        var user = users.GetUserById(userId);
+        if (user is null) return Task.FromResult<bool?>(null);
+        if (library.GetItemById(itemId) is not Video movie) return Task.FromResult<bool?>(false);
+        if (!movie.IsVisible(user)) return Task.FromResult<bool?>(null);
+
+        var expected = tmdbId.ToString(CultureInfo.InvariantCulture);
+        if (!movie.ProviderIds.TryGetValue("Tmdb", out var providerId) || providerId != expected)
+            return Task.FromResult<bool?>(false);
+
+        return Task.FromResult<bool?>(HasPhysicalVersion(movie));
+    }
+
     private Video[] FindMatches(Guid userId, int tmdbId, Guid? itemId = null)
     {
         var user = users.GetUserById(userId);
@@ -60,6 +75,15 @@ internal sealed class MovieLookup(ILibraryManager library, IUserManager users, I
                 && providerId == id && !string.IsNullOrWhiteSpace(item.Path)
                 && File.Exists(item.Path))
             .DistinctBy(item => item.Id).Take(2).ToArray();
+    }
+
+    private bool HasPhysicalVersion(Video movie)
+    {
+        if (!string.IsNullOrWhiteSpace(movie.Path) && File.Exists(movie.Path)) return true;
+        if (movie.LocalAlternateVersions?.Any(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path)) == true) return true;
+        return movie.LinkedAlternateVersions?.Any(link => link.ItemId is Guid id
+            && library.GetItemById(id) is Video alternate
+            && !string.IsNullOrWhiteSpace(alternate.Path) && File.Exists(alternate.Path)) == true;
     }
 
     private void QueueMetadataRepairIfNeeded(Video movie)
