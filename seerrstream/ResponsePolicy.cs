@@ -19,7 +19,8 @@ internal static class ResponsePolicy
     // Null means pass through the original bytes exactly. Changes are confined
     // to the current detail response; Seerr's records are never written.
     internal static async Task<byte[]?> EnrichAsync(byte[] original, int tmdbId, Func<int?, Task<Guid?>> lookup,
-        Func<Guid, int?, Task<bool>>? holdExisting = null, bool isSeries = false)
+        Func<Guid, int?, Task<bool>>? holdExisting = null, bool isSeries = false,
+        Func<Guid, int?, Task<bool?>>? validateExisting = null)
     {
         if (original.Length > MaximumBodyBytes || original.Length == 0) return null;
         if (JsonNode.Parse(original) is not JsonObject root
@@ -29,10 +30,18 @@ internal static class ResponsePolicy
             && tvdb.TryGetValue<int>(out var number) && number > 0 ? number : null;
         if (!Missing(info["jellyfinMediaId"]) || !Missing(info["jellyfinMediaId4k"]))
         {
-            if (holdExisting is null) return null;
-            var heldHd = await HoldUnreadyId(info, "jellyfinMediaId", "status", holdExisting, isSeries, tvdbId);
-            var held4k = await HoldUnreadyId(info, "jellyfinMediaId4k", "status4k", holdExisting, isSeries, tvdbId);
-            return heldHd || held4k ? JsonSerializer.SerializeToUtf8Bytes(root) : null;
+            var changed = false;
+            if (validateExisting is not null)
+            {
+                changed |= await ClearStaleId(info, "jellyfinMediaId", "status", validateExisting, isSeries, tvdbId);
+                changed |= await ClearStaleId(info, "jellyfinMediaId4k", "status4k", validateExisting, isSeries, tvdbId);
+            }
+            if (holdExisting is not null)
+            {
+                changed |= await HoldUnreadyId(info, "jellyfinMediaId", "status", holdExisting, isSeries, tvdbId);
+                changed |= await HoldUnreadyId(info, "jellyfinMediaId4k", "status4k", holdExisting, isSeries, tvdbId);
+            }
+            return changed ? JsonSerializer.SerializeToUtf8Bytes(root) : null;
         }
         // A returning series can have a season downloading while its overall status is partially available.
         string? field = Processing(info, "status", isSeries) ? "jellyfinMediaId"
@@ -46,6 +55,22 @@ internal static class ResponsePolicy
             info["jellyfinMediaId"] = null;
         info[field] = match.Value.ToString("N");
         return JsonSerializer.SerializeToUtf8Bytes(root);
+    }
+
+    private static async Task<bool> ClearStaleId(JsonObject info, string idField, string statusField,
+        Func<Guid, int?, Task<bool?>> validateExisting, bool isSeries, int? tvdbId)
+    {
+        if (info[idField] is not JsonValue value || !value.TryGetValue<string>(out var id)
+            || !Guid.TryParse(id, out var itemId) || itemId == Guid.Empty
+            || await validateExisting(itemId, tvdbId) is not false) return false;
+
+        info[idField] = null;
+        // DELETED lets Moonfin offer a fresh request instead of following a dead
+        // Jellyfin item ID. Processing requests remain processing while Arr catches up.
+        if (info[statusField] is JsonValue status && status.TryGetValue<int>(out var code)
+            && (code == 5 || (isSeries && code == 4)))
+            info[statusField] = 7;
+        return true;
     }
 
     private static async Task<bool> HoldUnreadyId(JsonObject info, string idField, string statusField,

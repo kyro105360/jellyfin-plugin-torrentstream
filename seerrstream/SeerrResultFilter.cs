@@ -9,12 +9,16 @@ internal interface IMovieLookup
 {
     Task<Guid?> Find(Guid userId, int tmdbId, CancellationToken ct);
     Task<bool> HoldExisting(Guid userId, int tmdbId, Guid itemId, CancellationToken ct);
+    Task<bool?> ValidateExisting(Guid userId, int tmdbId, Guid itemId, CancellationToken ct)
+        => Task.FromResult<bool?>(null);
 }
 
 internal interface ISeriesLookup
 {
     Task<Guid?> Find(Guid userId, int tmdbId, int? tvdbId, CancellationToken ct);
     Task<bool> HoldExisting(Guid userId, int tmdbId, int? tvdbId, Guid itemId, CancellationToken ct);
+    Task<bool?> ValidateExisting(Guid userId, int tmdbId, int? tvdbId, Guid itemId, CancellationToken ct)
+        => Task.FromResult<bool?>(null);
 }
 
 internal sealed class SeerrResultFilter(IMovieLookup movies, ISeriesLookup series, ILogger<SeerrResultFilter> log) : IAsyncResultFilter
@@ -53,7 +57,9 @@ internal sealed class SeerrResultFilter(IMovieLookup movies, ISeriesLookup serie
                     return isSeries ? series.Find(userId, tmdbId, tvdbId, http.RequestAborted)
                         : movies.Find(userId, tmdbId, http.RequestAborted);
                 }, (itemId, tvdbId) => isSeries ? series.HoldExisting(userId, tmdbId, tvdbId, itemId, http.RequestAborted)
-                    : movies.HoldExisting(userId, tmdbId, itemId, http.RequestAborted), isSeries);
+                    : movies.HoldExisting(userId, tmdbId, itemId, http.RequestAborted), isSeries,
+                    (itemId, tvdbId) => isSeries ? series.ValidateExisting(userId, tmdbId, tvdbId, itemId, http.RequestAborted)
+                        : movies.ValidateExisting(userId, tmdbId, itemId, http.RequestAborted));
                 if (bytes is not null)
                 {
                     NoStore();

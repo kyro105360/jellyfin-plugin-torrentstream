@@ -39,6 +39,31 @@ internal sealed class SeriesLookup(ILibraryManager library, IUserManager users, 
         return episode.RunTimeTicks is <= 0;
     }
 
+    public Task<bool?> ValidateExisting(Guid userId, int tmdbId, int? tvdbId, Guid itemId, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return Task.FromResult<bool?>(null);
+        var user = users.GetUserById(userId);
+        if (user is null) return Task.FromResult<bool?>(null);
+        if (library.GetItemById(itemId) is not Series existing) return Task.FromResult<bool?>(false);
+        if (!existing.IsVisible(user)) return Task.FromResult<bool?>(null);
+
+        var tmdb = tmdbId.ToString(CultureInfo.InvariantCulture);
+        var hasTmdb = existing.ProviderIds.TryGetValue("Tmdb", out var actualTmdb);
+        var hasTvdb = tvdbId is int tvdb
+            && existing.ProviderIds.TryGetValue("Tvdb", out var actualTvdb)
+            && actualTvdb == tvdb.ToString(CultureInfo.InvariantCulture);
+        var hasAnyIdentity = (hasTmdb && actualTmdb == tmdb) || hasTvdb;
+        var hasConflict = (hasTmdb && actualTmdb != tmdb)
+            || (tvdbId is int expectedTvdb && existing.ProviderIds.TryGetValue("Tvdb", out var foundTvdb)
+                && foundTvdb != expectedTvdb.ToString(CultureInfo.InvariantCulture));
+        if (!hasAnyIdentity || hasConflict) return Task.FromResult<bool?>(false);
+
+        var hasPhysicalEpisode = existing.GetEpisodes(user, new DtoOptions(false), false).OfType<Episode>()
+            .Any(episode => !episode.IsVirtualItem && !episode.IsMissingEpisode && episode.IsVisible(user)
+                && !string.IsNullOrWhiteSpace(episode.Path) && File.Exists(episode.Path));
+        return Task.FromResult<bool?>(hasPhysicalEpisode);
+    }
+
     private (Series Series, Episode Episode)? FindEpisode(Guid userId, int tmdbId, int? tvdbId, Guid? itemId = null)
     {
         var user = users.GetUserById(userId);

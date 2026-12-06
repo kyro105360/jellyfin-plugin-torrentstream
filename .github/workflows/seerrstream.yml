@@ -108,21 +108,21 @@ jobs:
               plugin = {
                   'guid': guid,
                   'name': 'SeerrStream',
-                  'description': 'Resolve indexed movies and series in Moonbase Seerr detail responses.',
-                  'overview': 'Supply missing Jellyfin IDs without changing Seerr status.',
+                  'description': 'Resolve Moonbase playback details and synchronize removed Jellyfin media with Seerr.',
+                  'overview': 'Keep playback IDs live and refresh Seerr availability after Jellyfin removes media.',
                   'owner': repo.split('/')[0],
                   'category': 'General',
                   'versions': []
               }
               catalog.append(plugin)
-          plugin['description'] = 'Resolve indexed movies and series in Moonbase Seerr detail responses.'
+          plugin['description'] = 'Resolve Moonbase playback details and synchronize removed Jellyfin media with Seerr.'
           entry = {
               'version': version,
               'targetAbi': '12.4.0.0',
               'sourceUrl': f'https://github.com/{repo}/releases/download/seerrstream-v{version}/{asset}',
               'checksum': hashlib.md5((Path('dist-seerrstream') / asset).read_bytes()).hexdigest(),
               'timestamp': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-              'changelog': 'Offer Play for TV series when the starting episode has verified startup pieces. Restart Jellyfin.'
+              'changelog': 'Rescan removed movies and series in Radarr/Sonarr, sync Seerr availability, and suppress stale Jellyfin IDs. Configure the SeerrStream plugin settings and restart Jellyfin.'
           }
           plugin['versions'] = [v for v in plugin['versions'] if v['version'] != version] + [entry]
           plugin['versions'].sort(key=lambda v: tuple(map(int, v['version'].split('.'))), reverse=True)
