@@ -40,7 +40,7 @@ Open **Jellyfin Dashboard → Plugins → My Plugins → TorrentStream (experime
 1. In **Jellyfin Dashboard → Plugins → My Plugins → AutoScan (playback-aware) → Configure**, turn on **Enabled** and enter the same Jellyfin-side download folders. If you use another scanner, make sure it indexes these files.
 2. In **Jellyfin Dashboard → Plugins → My Plugins → Moonbase → Configure → Integrations**, enter your Jellyseerr URL and enable Seerr. No API key is required for this connection.
 3. In the Moonfin client, open **Settings → Integrations → Seerr** and sign in once.
-4. SeerrStream's optional removal sync is configured in **Jellyfin Dashboard → Plugins → My Plugins → SeerrStream → Configure**. Enter the Sonarr, Radarr, and Jellyseerr URLs and API keys. Find the Sonarr/Radarr keys in **Settings → General → Security** in each app; find Jellyseerr's key in **Settings → General**. You can skip this step if you only want early playback.
+4. In **Jellyfin Dashboard → Plugins → My Plugins → SeerrStream → Configure**, removal sync is on by default. To keep it on, enter the Sonarr, Radarr, and Jellyseerr URLs and API keys. Find the Sonarr/Radarr keys in **Settings → General → Security** in each app and Jellyseerr's key in **Settings → General**. To skip removal syncing, turn off **Enable Deletion Sync** on this page; it does not affect early playback.
 
 All TorrentStream fields are on the plugin's Configure page:
 
