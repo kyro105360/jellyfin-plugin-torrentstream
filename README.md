@@ -21,7 +21,7 @@ Early Play waits for 64 MiB of contiguous verified pieces by default; MP4, MOV, 
 1. In TorrentStream's settings, enable streaming and enter the qBittorrent Web UI address and login. You can use a username and password, or a qBittorrent 5.2+ API key.
 2. Set the allowed download folders to the paths Jellyfin sees. If qBittorrent and Jellyfin see different paths, set both path-prefix fields.
 3. Leave **Automatically enable sequential downloading** on (the default). In qBittorrent, also turn on **Prioritize first and last piece of torrent** and turn off the `.!qB` incomplete-file extension. TorrentStream does not change those two qBittorrent settings. If you turn off automatic sequential downloading, enable sequential mode in qBittorrent yourself.
-4. For Moonfin early Play, enable AutoScan and set the same Jellyfin download folders, unless another scanner already indexes them. SeerrStream's service URLs and API keys are only needed for its optional removal-sync feature.
+4. For Moonfin early Play, connect Moonbase to Jellyseerr and enable AutoScan for these folders (unless another scanner already indexes them). SeerrStream's service URLs and API keys are only needed for its optional removal-sync feature.
 5. Save the settings and restart Jellyfin.
 
 | Setting | Default | Notes |
@@ -43,40 +43,12 @@ If qBittorrent reports `/downloads/movies/film.mkv` and Jellyfin sees `/mnt/medi
 
 Settings take effect after restarting Jellyfin. Credentials and API keys are stored in Jellyfin's plugin configuration XML; protect the configuration directory and backups. The listener uses a private loopback address. Never expose or reverse-proxy its port.
 
-## Validate playback
+## Test playback
 
-1. Make sure the incomplete file appears in Jellyfin with its title and basic media details.
-3. Check for `TorrentStream listening on loopback port` in server logs. If disabled, misconfigured or the media-source registration is incompatible, playback interception may not be active; inspect logs before testing.
-4. Start playback at a lower quality to force transcoding. Verify the FFmpeg input is a loopback HTTP URL (do not share its token). Look for `TorrentStream redirected incomplete torrent`, `waiting` and `resumed`.
-5. Pause the download, let the reader reach a missing piece, resume within the configured timeout, and verify playback continues. Test normal completed media, seeking and GPU transcoding.
-6. Remove the old streamer only after the replacement works.
-
-## Build
-
-Run `bash build.sh` on a Docker host, or use GitHub Actions. The project targets .NET 10 and Jellyfin 12.4.0 dependencies. GitHub Actions builds and publishes versioned release ZIPs and updates the manifest.
-
-## Seeking and cancellation
-
-The private Kestrel listener supports independent HTTP byte ranges with per-request cancellation. When FFmpeg closes a connection, pending qBittorrent API calls, missing-piece waits and file writes are cancelled, releasing the request slot. A new range request is independent of previous requests and other viewers, including viewers of the same torrent. The bridge does not change torrent priorities. If a missing piece times out before data is sent, the bridge returns HTTP 504; after data has been sent it aborts the response. The next request may retry. Jellyfin/FFmpeg clients must still issue a new request or restart playback when necessary; seamless recovery is not guaranteed if a client keeps the old connection open or stops issuing requests.
-
-Test a seek into an unavailable region, then seek back into verified data; repeat with a second viewer. Confirm normal playback, cancellation, resumption and timeout recovery. Do not publish the random loopback URL token.
-
-## qBittorrent authentication troubleshooting
-
-For qBittorrent 5.2 or later, generate/copy an API key in Web UI settings and paste it into TorrentStream's optional API key field. Save and restart Jellyfin. This uses the Authorization Bearer header on each API request, avoiding the session-cookie login flow. Clear the key to use username/password instead. API keys grant broad access; keep them private and use HTTPS across untrusted networks.
-
-A 403 from the login endpoint can indicate an IP ban after failed credentials or Web UI security validation. Verify the URL, saved credentials and qBittorrent logs; allow the configured ban to expire if necessary. Keep host-header and CSRF protection enabled and configure the expected hostname if needed. The plugin does not impose a login retry cooldown; qBittorrent's own authentication limits still apply. Do not attempt incomplete playback while the API is unavailable.
-
-## Rollback
-
-Disable TorrentStream in its settings and restart Jellyfin, or uninstall the plugin and restart. Restore the old wrapper/streamer if needed.
-
-## Design and limitations
-
-- Uses a version-sensitive IMediaSourceManager decorator. It may conflict with other plugins or fail to intercept some playback paths. The settings UI is not proof of playback interception.
-- Loopback HTTP supports GET, HEAD, single ranges, piece-state checks, bounded concurrency and normal final EOF. Unaligned multi-file ranges conservatively wait for potentially overlapping pieces. Unmatched files retain ordinary playback. If torrent status cannot be verified (including authentication or API failures), media-source resolution falls back to the original Jellyfin source and logs a warning. This keeps ordinary playback available but does not provide safe piece-aware playback for unverified incomplete files. Known incomplete torrents still use the piece-aware bridge, which refuses ambiguous or symlinked media.
-- Assumes torrent files are not simultaneously modified by other writers, moved, or rechecked. No .!qB support, automatic library discovery/import transition, automatic sequential downloading or guarantee of metadata probing or all clients' timeouts.
-- Builds and actual server playback must be validated. This is experimental software, not a production reliability guarantee.
+1. Make sure the incomplete video appears in Jellyfin.
+2. Wait for Moonfin to show Play, then start playback. The button may take longer to appear while the first pieces download.
+3. Playback may pause when it reaches pieces qBittorrent has not downloaded yet; wait for them and try again.
+4. Test a completed video too. If playback still fails, check Jellyfin's logs. Keep any old workaround until the new setup works.
 
 ## Background cache warming
 
