@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.43.1",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.43.1/TorrentStream-0.1.43.1.zip",
+        "checksum": "2395d7f75fa54e920b11a733dfeb4f1d",
+        "timestamp": "2026-12-06T19:18:50Z",
+        "changelog": "Expose confirmed incomplete-file readiness to SeerrStream so it can guard early Play links in a shared Movies library. Update both plugins and restart Jellyfin."
+      },
+      {
         "version": "0.1.42.1",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://github.com/kyro105360/jellyfin-plugin-torrentstream/releases/download/v0.1.42.1/TorrentStream-0.1.42.1.zip",
