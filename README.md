@@ -2,6 +2,20 @@
 
 Experimental piece-aware streaming of in-progress qBittorrent files with Jellyfin 12.4. The plugin integrates the streaming bridge and media-source interception into the Jellyfin process. No separate streamer container or FFmpeg wrapper is required.
 
+## Moonfin playback during a download
+
+This request-to-play flow uses three server plugins:
+
+- **TorrentStream** streams verified pieces of an incomplete qBittorrent file through a loopback-only Jellyfin bridge.
+- **SeerrStream** enriches Moonbase's Seerr proxy response for Moonfin when the matching Jellyfin item and startup data are ready.
+- **AutoScan** indexes new files in download paths. It can be replaced by another scanner, but Jellyfin must index the file before SeerrStream can match it.
+
+You need Jellyfin 12.4-compatible plugin builds, qBittorrent reachable from Jellyfin, shared download paths (or configured path-prefix mapping), Moonbase, Moonfin, and Jellyseerr. In qBittorrent, use sequential downloading, prioritize the first and last pieces, and disable the `.!qB` incomplete-file extension. SeerrStream's optional removal sync also needs Sonarr, Radarr, and Jellyseerr API credentials.
+
+Install the [TorrentStream](https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/manifest.json), [AutoScan](https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/autoscan/manifest.json), and [SeerrStream](https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/seerrstream/manifest.json) manifests. See the [AutoScan](https://github.com/kyro105360/jellyfin-plugin-torrentstream/tree/main/autoscan) and [SeerrStream](https://github.com/kyro105360/jellyfin-plugin-torrentstream/tree/main/seerrstream) setup notes. The [portable stack template](https://github.com/kyro105360/arr-stack-template) installs and configures them and starts qBittorrent behind Gluetun when PIA credentials are set.
+
+Early Play is intentionally delayed until AutoScan indexes the file and TorrentStream confirms startup data: 64 MiB of contiguous verified pieces by default, plus the final 4 MiB for MP4-family files. Playback still depends on the media, Jellyfin's stream negotiation, and the client. These plugins are experimental; this is not a guarantee of instant or uninterrupted playback.
+
 ## Installation
 
 1. Back up your Jellyfin configuration and keep any previous playback workaround available.
