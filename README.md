@@ -33,7 +33,7 @@ Open **Jellyfin Dashboard → Plugins → My Plugins → TorrentStream (experime
 2. Enter qBittorrent's Web UI address and login. For qBittorrent 5.2 or later, create/copy an API key in **qBittorrent Web UI → Settings (gear) → Web UI**; otherwise use the Web UI username and password. The address must be reachable from Jellyfin. In the portable stack template, use `http://gluetun:8081`.
 3. In **Allowed download directories**, enter the folders as Jellyfin sees them (the template uses `/data/downloads/movies` and `/data/downloads/tv`). If qBittorrent and Jellyfin see different paths, fill in both path-prefix fields.
 4. Leave **Automatically enable sequential downloading** on as a backup for active torrents. It does not replace enabling both qBittorrent options in Sonarr and Radarr.
-5. Save. Restart Jellyfin after you finish the settings below.
+5. After completing the Moonbase and AutoScan settings below, save and restart Jellyfin.
 
 ### Configure Moonfin early Play
 
@@ -46,7 +46,8 @@ All TorrentStream fields are on the plugin's Configure page:
 
 | Setting | Default | Notes |
 | --- | --- | --- |
-| Automatically enable sequential downloading | On | Backup for active torrents; still set it in Sonarr and Radarr as above. |
+| Enable torrent streaming | Off | Turn on after entering the qBittorrent settings. |
+| Automatically enable sequential downloading | On | Extra safeguard for active torrents; still set it in Sonarr and Radarr as above. |
 | qBittorrent Web UI URL | Empty | Must be reachable from Jellyfin. |
 | Username / password | Empty | Used if no API key is set. |
 | API key | Empty | Optional qBittorrent 5.2+ key; takes precedence over username/password. |
