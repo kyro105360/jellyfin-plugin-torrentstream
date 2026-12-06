@@ -10,7 +10,7 @@ This request-to-play flow uses three server plugins:
 - **SeerrStream** enriches Moonbase's Seerr proxy response for Moonfin when the matching Jellyfin item and startup data are ready.
 - **AutoScan** indexes new files in download paths. It can be replaced by another scanner, but Jellyfin must index the file before SeerrStream can match it.
 
-You need Jellyfin 12.4-compatible plugin builds, qBittorrent reachable from Jellyfin, shared download paths (or configured path-prefix mapping), Moonbase, Moonfin, and Jellyseerr. In qBittorrent, use sequential downloading, prioritize the first and last pieces, and disable the `.!qB` incomplete-file extension. SeerrStream's optional removal sync also needs Sonarr, Radarr, and Jellyseerr API credentials.
+You need Jellyfin 12.4-compatible plugin builds, qBittorrent reachable from Jellyfin, shared download paths (or configured path-prefix mapping), Moonbase, Moonfin, and Jellyseerr. TorrentStream can enable sequential downloading automatically. In qBittorrent, also prioritize the first and last pieces and disable the `.!qB` incomplete-file extension. SeerrStream's optional removal sync also needs Sonarr, Radarr, and Jellyseerr API credentials.
 
 Install the [TorrentStream](https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/manifest.json), [AutoScan](https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/autoscan/manifest.json), and [SeerrStream](https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/seerrstream/manifest.json) manifests. See the [AutoScan](https://github.com/kyro105360/jellyfin-plugin-torrentstream/tree/main/autoscan) and [SeerrStream](https://github.com/kyro105360/jellyfin-plugin-torrentstream/tree/main/seerrstream) setup notes. The [portable stack template](https://github.com/kyro105360/arr-stack-template) installs and configures them and starts qBittorrent behind Gluetun when PIA credentials are set.
 
@@ -47,7 +47,7 @@ Settings take effect after restarting Jellyfin. Credentials and API keys are sto
 
 ## Validate playback
 
-1. Enable sequential downloading and first/last-piece priority in qBittorrent; disable the incomplete-file extension. Use a video you are authorized to download.
+1. Use sequential downloading (TorrentStream enables it automatically by default); prioritize the first and last pieces in qBittorrent and disable its `.!qB` incomplete-file extension.
 2. Make the incomplete file visible in a test Jellyfin library with usable stream metadata.
 3. Check for `TorrentStream listening on loopback port` in server logs. If disabled, misconfigured or the media-source registration is incompatible, playback interception may not be active; inspect logs before testing.
 4. Start playback at a lower quality to force transcoding. Verify the FFmpeg input is a loopback HTTP URL (do not share its token). Look for `TorrentStream redirected incomplete torrent`, `waiting` and `resumed`.
@@ -83,8 +83,8 @@ Disable TorrentStream in its settings and restart Jellyfin, or uninstall the plu
 
 ## Background cache warming
 
-When enabled (the default), TorrentStream checks active downloads in its allowed folders so it can be ready sooner. It keeps only temporary download-status information in memory, not video. It can also turn on sequential downloading automatically; both options can be changed in the plugin settings.
+When enabled (the default), TorrentStream checks active downloads so it can be ready sooner. It keeps temporary piece-status information in memory, not video. It enables sequential downloading automatically by default. qBittorrent must also prioritize the first and last pieces, and its `.!qB` incomplete-file extension must be off; TorrentStream does not change those settings.
 
 ## Prefer HLS for incomplete torrents
 
-On by default, this asks Jellyfin to try HLS for supported in-progress files. HLS can avoid re-encoding the video, but audio, subtitles, or unsupported formats may still need conversion or may not play. Turn it off to use Jellyfin's usual playback choice.
+On by default, this asks Jellyfin to try HLS for supported in-progress files. It can send the video without re-encoding, but audio, subtitles, or unsupported formats may still need conversion or may not play. Turn it off to use Jellyfin's usual playback choice.
