@@ -4,51 +4,48 @@ Experimental piece-aware streaming of in-progress qBittorrent files with Jellyfi
 
 ## Moonfin early playback
 
-This request-to-play flow uses three server plugins:
+This flow uses three server plugins: TorrentStream handles playback, SeerrStream connects Moonbase to Jellyfin readiness, and AutoScan indexes new downloads. You also need Jellyfin 12.4-compatible plugin builds, qBittorrent reachable from Jellyfin, shared download paths (or path mapping), Moonbase, Moonfin, and Jellyseerr. AutoScan can be replaced by another scanner, but Jellyfin must index the file first.
 
-- **TorrentStream** streams verified pieces of an incomplete qBittorrent file through a loopback-only Jellyfin bridge.
-- **SeerrStream** enriches Moonbase's Seerr proxy response for Moonfin when the matching Jellyfin item and startup data are ready.
-- **AutoScan** indexes new files in download paths. It can be replaced by another scanner, but Jellyfin must index the file before SeerrStream can match it.
+See the Installation and Configuration steps below. The [portable stack template](https://github.com/kyro105360/arr-stack-template) installs and configures these plugins. SeerrStream's optional removal sync also needs Sonarr, Radarr, and Jellyseerr API credentials.
 
-You need Jellyfin 12.4-compatible plugin builds, qBittorrent reachable from Jellyfin, shared download paths (or configured path-prefix mapping), Moonbase, Moonfin, and Jellyseerr. TorrentStream can enable sequential downloading automatically. In qBittorrent, also prioritize the first and last pieces and disable the `.!qB` incomplete-file extension. SeerrStream's optional removal sync also needs Sonarr, Radarr, and Jellyseerr API credentials.
-
-Install the [TorrentStream](https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/manifest.json), [AutoScan](https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/autoscan/manifest.json), and [SeerrStream](https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/seerrstream/manifest.json) manifests. See the [AutoScan](https://github.com/kyro105360/jellyfin-plugin-torrentstream/tree/main/autoscan) and [SeerrStream](https://github.com/kyro105360/jellyfin-plugin-torrentstream/tree/main/seerrstream) setup notes. The [portable stack template](https://github.com/kyro105360/arr-stack-template) installs and configures them and starts qBittorrent behind Gluetun when PIA credentials are set.
-
-Early Play is intentionally delayed until AutoScan indexes the file and TorrentStream confirms startup data: 64 MiB of contiguous verified pieces by default, plus the final 4 MiB for MP4, MOV, and M4V files. Playback still depends on the media, Jellyfin's stream negotiation, and the client. These plugins are experimental; this is not a guarantee of instant or uninterrupted playback.
+Early Play waits for 64 MiB of contiguous verified pieces by default; MP4, MOV, and M4V files also need their final 4 MiB. Playback still depends on the file and client, so it may take time or fail for unsupported media. These plugins are experimental.
 
 ## Installation
 
-1. Back up your Jellyfin configuration and keep any previous playback workaround available.
-2. Add the repository manifest URL in Jellyfin Dashboard → Plugins → Repositories:
-   `https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/manifest.json`
-3. Install TorrentStream (experimental) from the catalog and restart Jellyfin.
-4. Open Dashboard → Plugins → My Plugins → TorrentStream (experimental) and configure the settings below. Enable streaming, save and restart Jellyfin again.
-5. If using an old FFmpeg wrapper, restore Jellyfin's bundled FFmpeg path and remove the wrapper mount and environment override before testing.
+1. Back up your Jellyfin configuration and keep any old playback workaround until the new setup works.
+2. Add the [TorrentStream manifest](https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/manifest.json) in Jellyfin Dashboard → Plugins → Repositories. For Moonfin early Play, also add the [AutoScan](https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/autoscan/manifest.json) and [SeerrStream](https://raw.githubusercontent.com/kyro105360/jellyfin-plugin-torrentstream/main/seerrstream/manifest.json) manifests.
+3. Install TorrentStream and, if using Moonfin early Play, AutoScan and SeerrStream. Restart Jellyfin.
 
 ## Configuration
 
-All installation-specific settings are saved through the plugin's dashboard page. No TorrentStream environment variables are required. Existing users of the initial environment-based preview must enter their settings in the UI; old environment variables are no longer read.
+1. In TorrentStream's settings, enable streaming and enter the qBittorrent Web UI address and login. You can use a username and password, or a qBittorrent 5.2+ API key.
+2. Set the allowed download folders to the paths Jellyfin sees. If qBittorrent and Jellyfin see different paths, set both path-prefix fields.
+3. Leave **Automatically enable sequential downloading** on (the default). In qBittorrent, also turn on **Prioritize first and last piece of torrent** and turn off the `.!qB` incomplete-file extension. TorrentStream does not change those two qBittorrent settings. If you turn off automatic sequential downloading, enable sequential mode in qBittorrent yourself.
+4. For Moonfin early Play, enable AutoScan and set the same Jellyfin download folders, unless another scanner already indexes them. SeerrStream's service URLs and API keys are only needed for its optional removal-sync feature.
+5. Save the settings and restart Jellyfin.
 
 | Setting | Default | Notes |
 | --- | --- | --- |
-| Enable torrent streaming | Off | Opt in after configuring the plugin. |
-| qBittorrent Web UI URL | Empty | HTTP(S) address reachable by the Jellyfin server. |
-| Username / password | Empty | Used when no API key is set; blank only if authentication is not required. |
-| API key | Empty | Optional qBittorrent 5.2+ bearer key. Takes precedence over username/password; no cookie login or automatic fallback. |
-| Allowed download directories | Empty | Separate absolute Jellyfin-side directories with semicolons (e.g. `/downloads/movies; /downloads/tv`). Legacy newline-separated settings are also supported. Use narrow download-specific roots. |
-| qBittorrent / Jellyfin path prefixes | Empty | Optional single mapping for shared files mounted at different absolute paths. Both must be set together. Both paths must use the Jellyfin host OS's path syntax. |
-| Internal loopback port | 8766 | No external port publication. |
-| Missing-piece wait | 120 seconds | Range 5–600 seconds. |
-| API timeout | 10 seconds | Range 2–120 seconds. |
+| Enable torrent streaming | Off | Turn on after entering the qBittorrent settings. |
+| Automatically enable sequential downloading | On | Applies sequential mode to active torrents. |
+| qBittorrent Web UI URL | Empty | Must be reachable from Jellyfin. |
+| Username / password | Empty | Used if no API key is set. |
+| API key | Empty | Optional qBittorrent 5.2+ key; takes precedence over username/password. |
+| Allowed download directories | Empty | Jellyfin-side folders, separated by semicolons (e.g. `/downloads/movies; /downloads/tv`). Use download-only folders. |
+| qBittorrent / Jellyfin path prefixes | Empty | Set both only when the same files have different paths in the two containers. |
+| Pre-cache active downloads | On | Checks download status ahead of playback; see below. |
+| Prefer HLS for incomplete torrents | On | Tries HLS for supported files; see below. |
+| Internal loopback port | 8766 | No external port needs to be opened. |
+| Missing-piece wait | 120 seconds | How long playback waits for a missing piece. |
+| API timeout | 10 seconds | How long to wait for qBittorrent to respond. |
 
-For example, if qBittorrent reports `/downloads/movies/film.mkv` and Jellyfin sees `/mnt/media/incoming/movies/film.mkv`, set the qBittorrent prefix to `/downloads`, the Jellyfin prefix to `/mnt/media/incoming`, and the allowed directory to `/mnt/media/incoming/movies`.
+If qBittorrent reports `/downloads/movies/film.mkv` and Jellyfin sees `/mnt/media/incoming/movies/film.mkv`, set the qBittorrent prefix to `/downloads`, the Jellyfin prefix to `/mnt/media/incoming`, and the allowed directory to `/mnt/media/incoming/movies`.
 
-Settings take effect after restarting Jellyfin. Credentials and API keys are stored in Jellyfin's plugin configuration XML, not in the source code; protect the configuration directory and backups. Use HTTPS for connections across untrusted networks. The listener binds only to loopback and uses a random per-process token. Never expose or reverse-proxy it.
+Settings take effect after restarting Jellyfin. Credentials and API keys are stored in Jellyfin's plugin configuration XML; protect the configuration directory and backups. The listener uses a private loopback address. Never expose or reverse-proxy its port.
 
 ## Validate playback
 
-1. Use sequential downloading (TorrentStream enables it automatically by default); prioritize the first and last pieces in qBittorrent and disable its `.!qB` incomplete-file extension.
-2. Make the incomplete file visible in a test Jellyfin library with usable stream metadata.
+1. Make sure the incomplete file appears in Jellyfin with its title and basic media details.
 3. Check for `TorrentStream listening on loopback port` in server logs. If disabled, misconfigured or the media-source registration is incompatible, playback interception may not be active; inspect logs before testing.
 4. Start playback at a lower quality to force transcoding. Verify the FFmpeg input is a loopback HTTP URL (do not share its token). Look for `TorrentStream redirected incomplete torrent`, `waiting` and `resumed`.
 5. Pause the download, let the reader reach a missing piece, resume within the configured timeout, and verify playback continues. Test normal completed media, seeking and GPU transcoding.
@@ -83,7 +80,7 @@ Disable TorrentStream in its settings and restart Jellyfin, or uninstall the plu
 
 ## Background cache warming
 
-When enabled (the default), TorrentStream checks active downloads so it can be ready sooner. It keeps temporary piece-status information in memory, not video. It enables sequential downloading automatically by default. qBittorrent must also prioritize the first and last pieces, and its `.!qB` incomplete-file extension must be off; TorrentStream does not change those settings.
+When enabled (the default), TorrentStream checks active downloads so playback can start sooner. It keeps temporary download-status information in memory, not video. See Configuration for the sequential-download setting.
 
 ## Prefer HLS for incomplete torrents
 
