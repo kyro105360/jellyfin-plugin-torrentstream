@@ -23,7 +23,17 @@ public sealed class Bridge : BackgroundService
     public bool Ready => _enabled;
     private readonly SemaphoreSlim _slots = new(32,32);
     public Bridge(Qbit api, ILogger<Bridge> log) { Api=api; _log=log; }
-    public string Url(TorrentFile f) => $"http://127.0.0.1:{_port}/{_token}/{f.Hash}/{f.Index}/{Uri.EscapeDataString(Path.GetFileName(f.Path))}";
+    public string Url(TorrentFile f)
+    {
+        var fileName = Path.GetFileName(f.Path);
+        // Jellyfin's metadata-based Matroska keyframe extractor treats an .mkv Path as a
+        // local file. TorrentStream supplies an HTTP bridge URL, so keep that URL extensionless
+        // to skip the invalid file probe. MediaSourceInfo.Container remains unchanged for FFmpeg.
+        var proxyLeaf = string.Equals(Path.GetExtension(fileName), ".mkv", StringComparison.OrdinalIgnoreCase)
+            ? "source"
+            : Uri.EscapeDataString(fileName);
+        return $"http://127.0.0.1:{_port}/{_token}/{f.Hash}/{f.Index}/{proxyLeaf}";
+    }
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
