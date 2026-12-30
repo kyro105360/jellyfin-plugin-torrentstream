@@ -3,6 +3,8 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.ImportedVersionPriority;
@@ -17,6 +19,8 @@ public sealed class VersionPriorityManager
     private readonly IVideoVersionMerger _videoVersionMerger;
     private readonly LifecycleStateStore _stateStore;
     private readonly QbittorrentSyncMonitor _qbittorrent;
+    private readonly IUserManager _userManager;
+    private readonly IUserDataManager _userDataManager;
     private readonly ILogger<VersionPriorityManager> _logger;
     private readonly SemaphoreSlim _reconcileGate = new(1, 1);
 
@@ -25,12 +29,16 @@ public sealed class VersionPriorityManager
         IVideoVersionMerger videoVersionMerger,
         LifecycleStateStore stateStore,
         QbittorrentSyncMonitor qbittorrent,
+        IUserManager userManager,
+        IUserDataManager userDataManager,
         ILogger<VersionPriorityManager> logger)
     {
         _libraryManager = libraryManager;
         _videoVersionMerger = videoVersionMerger;
         _stateStore = stateStore;
         _qbittorrent = qbittorrent;
+        _userManager = userManager;
+        _userDataManager = userDataManager;
         _logger = logger;
     }
 
@@ -79,6 +87,12 @@ public sealed class VersionPriorityManager
             await QueueMissingOrphanRepairsAsync(paths, cancellationToken).ConfigureAwait(false);
             await ProcessPendingRepairsAsync(itemTypes, paths, cancellationToken).ConfigureAwait(false);
             await CompleteTorrentRemovalsAsync(paths, cancellationToken).ConfigureAwait(false);
+
+            if (configuration.PreferConfiguredPrimaryOnResume)
+            {
+                await QueueResumeNormalizationRepairsAsync(GetVideos(itemTypes), paths, cancellationToken).ConfigureAwait(false);
+                await ProcessPendingResumeNormalizationsAsync(paths, cancellationToken).ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -816,6 +830,243 @@ public sealed class VersionPriorityManager
 
     private static bool IsPathProtectedByTorrent(string itemPath, IReadOnlyList<string> torrentRoots)
         => torrentRoots.Any(root => IsPathRelated(itemPath, root));
+
+    private async Task QueueResumeNormalizationRepairsAsync(
+        IReadOnlyList<Video> videos,
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken)
+    {
+        var state = await _stateStore.SnapshotAsync(cancellationToken).ConfigureAwait(false);
+        var rootIds = videos
+            .Select(video => video.PrimaryVersionId ?? video.Id)
+            .Distinct()
+            .ToArray();
+
+        foreach (var rootId in rootIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var primary = _libraryManager.GetItemById<Video>(rootId);
+            if (primary is null || primary.PrimaryVersionId.HasValue)
+            {
+                continue;
+            }
+
+            var versions = _libraryManager.GetLinkedAlternateVersions(primary)
+                .Append(primary)
+                .DistinctBy(version => version.Id)
+                .ToArray();
+            if (versions.Length < 2 || SelectPreferred(versions, paths)?.Id != primary.Id)
+            {
+                continue;
+            }
+
+            var key = GetResumeNormalizationKey(primary.Id, versions);
+            if (state.CompletedResumeNormalizations.ContainsKey(key)
+                || state.PendingResumeNormalizations.ContainsKey(key))
+            {
+                continue;
+            }
+
+            var repair = new PendingResumeNormalization
+            {
+                Key = key,
+                PrimaryItemId = primary.Id,
+                ItemIds = versions.Select(version => version.Id).Order().ToList(),
+                QueuedAtUtc = DateTimeOffset.UtcNow
+            };
+
+            await _stateStore.UpdateAsync(current =>
+            {
+                if (!current.CompletedResumeNormalizations.ContainsKey(key)
+                    && !current.PendingResumeNormalizations.ContainsKey(key))
+                {
+                    current.PendingResumeNormalizations[key] = repair;
+                }
+            }, cancellationToken).ConfigureAwait(false);
+
+            state.PendingResumeNormalizations[key] = repair;
+            _logger.LogInformation(
+                "Journaled resume-state normalization for {Name} to configured primary {PrimaryPath}",
+                primary.Name,
+                primary.Path);
+        }
+    }
+
+    private async Task ProcessPendingResumeNormalizationsAsync(
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken)
+    {
+        var state = await _stateStore.SnapshotAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var (pendingKey, repair) in state.PendingResumeNormalizations.ToArray())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var primary = _libraryManager.GetItemById<Video>(repair.PrimaryItemId);
+            if (primary is null)
+            {
+                _logger.LogWarning(
+                    "Keeping pending resume-state normalization {RepairKey}; primary item {PrimaryId} is not indexed yet",
+                    repair.Key,
+                    repair.PrimaryItemId);
+                continue;
+            }
+
+            if (primary.PrimaryVersionId.HasValue)
+            {
+                await RemovePendingResumeNormalizationAsync(pendingKey, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            var versions = _libraryManager.GetLinkedAlternateVersions(primary)
+                .Append(primary)
+                .DistinctBy(version => version.Id)
+                .ToArray();
+            if (versions.Length < 2)
+            {
+                await RemovePendingResumeNormalizationAsync(pendingKey, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            if (SelectPreferred(versions, paths)?.Id != primary.Id)
+            {
+                await RemovePendingResumeNormalizationAsync(pendingKey, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            var currentKey = GetResumeNormalizationKey(primary.Id, versions);
+            if (state.CompletedResumeNormalizations.ContainsKey(currentKey))
+            {
+                await RemovePendingResumeNormalizationAsync(pendingKey, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            var usersChanged = 0;
+            foreach (var user in _userManager.GetUsers())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (NormalizeResumeForUser(user, primary, versions))
+                {
+                    usersChanged++;
+                }
+            }
+
+            await _stateStore.UpdateAsync(current =>
+            {
+                current.PendingResumeNormalizations.Remove(pendingKey);
+                current.CompletedResumeNormalizations[currentKey] = new CompletedResumeNormalization
+                {
+                    Key = currentKey,
+                    CompletedAtUtc = DateTimeOffset.UtcNow
+                };
+            }, cancellationToken).ConfigureAwait(false);
+
+            state.PendingResumeNormalizations.Remove(pendingKey);
+            state.CompletedResumeNormalizations[currentKey] = new CompletedResumeNormalization
+            {
+                Key = currentKey,
+                CompletedAtUtc = DateTimeOffset.UtcNow
+            };
+
+            _logger.LogInformation(
+                "Normalized resume state for {Name} to configured primary {PrimaryPath}; updated {UserCount} users",
+                primary.Name,
+                primary.Path,
+                usersChanged);
+        }
+    }
+
+    private async Task RemovePendingResumeNormalizationAsync(string key, CancellationToken cancellationToken)
+    {
+        await _stateStore.UpdateAsync(current => current.PendingResumeNormalizations.Remove(key), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private bool NormalizeResumeForUser(User user, Video primary, IReadOnlyList<Video> versions)
+    {
+        var states = versions
+            .Select(version => (Version: version, Data: _userDataManager.GetUserData(user, version)))
+            .Where(state => state.Data is not null)
+            .Select(state => (state.Version, Data: state.Data!))
+            .ToArray();
+        var primaryData = states.FirstOrDefault(state => state.Version.Id == primary.Id).Data;
+        if (primaryData is null)
+        {
+            _logger.LogWarning(
+                "Could not normalize resume state for {Name} and user {UserId}; primary user data is unavailable",
+                primary.Name,
+                user.Id);
+            return false;
+        }
+
+        var winner = states
+            .Where(state => state.Data.PlaybackPositionTicks > 0 || state.Data.Played)
+            .OrderByDescending(state => state.Data.LastPlayedDate ?? DateTime.MinValue)
+            .ThenBy(state => state.Version.Id == primary.Id ? 0 : 1)
+            .ThenBy(state => state.Version.Id)
+            .FirstOrDefault();
+        var maxPlayCount = states.Select(state => state.Data.PlayCount).DefaultIfEmpty(primaryData.PlayCount).Max();
+        var changed = false;
+
+        if (winner.Data is not null)
+        {
+            if (winner.Version.Id != primary.Id || primaryData.PlayCount < maxPlayCount)
+            {
+                _userDataManager.SaveUserData(
+                    user,
+                    primary,
+                    new UpdateUserItemDataDto
+                    {
+                        PlaybackPositionTicks = winner.Data.PlaybackPositionTicks,
+                        Played = winner.Data.Played,
+                        PlayCount = maxPlayCount,
+                        LastPlayedDate = winner.Data.LastPlayedDate ?? DateTime.UtcNow
+                    },
+                    UserDataSaveReason.UpdateUserData);
+                changed = true;
+            }
+        }
+        else if (primaryData.PlayCount < maxPlayCount)
+        {
+            _userDataManager.SaveUserData(
+                user,
+                primary,
+                new UpdateUserItemDataDto { PlayCount = maxPlayCount },
+                UserDataSaveReason.UpdateUserData);
+            changed = true;
+        }
+
+        foreach (var alternate in versions.Where(version => version.Id != primary.Id))
+        {
+            var data = states.FirstOrDefault(state => state.Version.Id == alternate.Id).Data;
+            if (data is null || (!data.Played && data.PlaybackPositionTicks <= 0))
+            {
+                continue;
+            }
+
+            _userDataManager.SaveUserData(
+                user,
+                alternate,
+                new UpdateUserItemDataDto
+                {
+                    PlaybackPositionTicks = 0,
+                    Played = false
+                },
+                UserDataSaveReason.UpdateUserData);
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    private static string GetResumeNormalizationKey(Guid primaryId, IReadOnlyList<Video> versions)
+    {
+        var versionIds = versions
+            .Select(version => version.Id)
+            .Order()
+            .Select(id => id.ToString("N"));
+        return $"resume-primary:{primaryId:N}:{string.Join(",", versionIds)}";
+    }
 
     private async Task SetPrimaryCoreAsync(Video oldPrimary, Video newPrimary, IReadOnlyList<Video> versions, CancellationToken cancellationToken)
     {

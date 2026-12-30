@@ -58,8 +58,11 @@ public sealed class LifecycleStateStore
             }
 
             _initialized = true;
-            _logger.LogInformation("Loaded lifecycle journal: {TorrentCount} tracked torrents, {RemovalCount} pending removals, {RepairCount} pending repairs",
-                _state.TrackedTorrents.Count, _state.PendingTorrentRemovals.Count, _state.PendingGroupRepairs.Count);
+            _logger.LogInformation("Loaded lifecycle journal: {TorrentCount} tracked torrents, {RemovalCount} pending removals, {RepairCount} pending repairs, {ResumeRepairCount} pending resume repairs",
+                _state.TrackedTorrents.Count,
+                _state.PendingTorrentRemovals.Count,
+                _state.PendingGroupRepairs.Count,
+                _state.PendingResumeNormalizations.Count);
         }
         catch (JsonException exception)
         {
@@ -150,6 +153,8 @@ public sealed class LifecycleStateStore
         state.TrackedTorrents = Reindex(state.TrackedTorrents, "tracked torrents");
         state.PendingTorrentRemovals = Reindex(state.PendingTorrentRemovals, "pending torrent removals");
         state.PendingGroupRepairs = Reindex(state.PendingGroupRepairs, "pending group repairs");
+        state.PendingResumeNormalizations = Reindex(state.PendingResumeNormalizations, "pending resume normalizations");
+        state.CompletedResumeNormalizations = Reindex(state.CompletedResumeNormalizations, "completed resume normalizations");
 
         foreach (var (key, torrent) in state.TrackedTorrents)
         {
@@ -186,6 +191,31 @@ public sealed class LifecycleStateStore
 
             repair.ItemIds = repair.ItemIds.Distinct().ToList();
         }
+
+        foreach (var (key, repair) in state.PendingResumeNormalizations)
+        {
+            if (string.IsNullOrWhiteSpace(repair.Key)
+                || repair.PrimaryItemId == Guid.Empty
+                || repair.ItemIds is null
+                || repair.ItemIds.Count < 2
+                || !repair.ItemIds.Contains(repair.PrimaryItemId)
+                || !string.Equals(key, repair.Key, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("Lifecycle state contains an invalid pending resume normalization.");
+            }
+
+            repair.ItemIds = repair.ItemIds.Distinct().Order().ToList();
+        }
+
+        foreach (var (key, repair) in state.CompletedResumeNormalizations)
+        {
+            if (string.IsNullOrWhiteSpace(repair.Key)
+                || repair.CompletedAtUtc == default
+                || !string.Equals(key, repair.Key, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("Lifecycle state contains an invalid completed resume normalization.");
+            }
+        }
     }
 
     private static Dictionary<string, TValue> Reindex<TValue>(Dictionary<string, TValue>? source, string label)
@@ -219,6 +249,8 @@ public sealed class LifecycleState
     public Dictionary<string, TrackedTorrent> TrackedTorrents { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, PendingTorrentRemoval> PendingTorrentRemovals { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, PendingGroupRepair> PendingGroupRepairs { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, PendingResumeNormalization> PendingResumeNormalizations { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, CompletedResumeNormalization> CompletedResumeNormalizations { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class TrackedTorrent
@@ -247,4 +279,18 @@ public sealed class PendingGroupRepair
     public List<Guid> ItemIds { get; set; } = [];
     public bool ForceMergeSurvivors { get; set; }
     public DateTimeOffset QueuedAtUtc { get; set; }
+}
+
+public sealed class PendingResumeNormalization
+{
+    public string Key { get; set; } = string.Empty;
+    public Guid PrimaryItemId { get; set; }
+    public List<Guid> ItemIds { get; set; } = [];
+    public DateTimeOffset QueuedAtUtc { get; set; }
+}
+
+public sealed class CompletedResumeNormalization
+{
+    public string Key { get; set; } = string.Empty;
+    public DateTimeOffset CompletedAtUtc { get; set; }
 }

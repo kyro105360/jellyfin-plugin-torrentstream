@@ -25,6 +25,12 @@
                         <span>Automatically group matching items found under different configured path priorities</span>
                     </label>
 
+                    <label class="checkboxContainer">
+                        <input is="emby-checkbox" type="checkbox" id="preferConfiguredPrimaryOnResume" />
+                        <span>Use the configured primary version when resuming existing version groups</span>
+                    </label>
+                    <div class="fieldDescription">On first reconciliation, moves each user’s latest resume or watched state to the configured primary and clears the resume marker from alternatives. A later explicit play of an alternate can create a new resume point there.</div>
+
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="pathPriority">Path prefixes, one per line, highest priority first</label>
                         <textarea is="emby-textarea" id="pathPriority" rows="5"></textarea>
@@ -69,6 +75,7 @@
                 document.querySelector('#enabled').checked = config.Enabled !== false;
                 document.querySelector('#pathPriority').value = (config.PathPriority || ['/data/media', '/data/downloads']).join('\n');
                 document.querySelector('#mergeAcrossPriorities').checked = config.MergeAcrossPriorities !== false;
+                document.querySelector('#preferConfiguredPrimaryOnResume').checked = config.PreferConfiguredPrimaryOnResume !== false;
                 document.querySelector('#prioritizeMovies').checked = config.PrioritizeMovies !== false;
                 document.querySelector('#prioritizeEpisodes').checked = config.PrioritizeEpisodes !== false;
                 document.querySelector('#scanInterval').value = config.ScanIntervalMinutes || 15;
@@ -84,6 +91,7 @@
                     config.PathPriority = document.querySelector('#pathPriority').value
                         .split(/\r?\n/).map(path => path.trim()).filter(Boolean);
                     config.MergeAcrossPriorities = document.querySelector('#mergeAcrossPriorities').checked;
+                    config.PreferConfiguredPrimaryOnResume = document.querySelector('#preferConfiguredPrimaryOnResume').checked;
                     config.PrioritizeMovies = document.querySelector('#prioritizeMovies').checked;
                     config.PrioritizeEpisodes = document.querySelector('#prioritizeEpisodes').checked;
                     config.ScanIntervalMinutes = Math.max(1, Math.min(1440, Number(document.querySelector('#scanInterval').value) || 15));
