@@ -16,6 +16,9 @@ public sealed class PriorityConfiguration : BasePluginConfiguration
 
     public bool PrioritizeEpisodes { get; set; } = true;
 
+    /// <summary>Move existing per-user resume state to the configured primary once for each linked version group.</summary>
+    public bool PreferConfiguredPrimaryOnResume { get; set; } = true;
+
     /// <summary>Fallback full-library reconciliation interval, in minutes.</summary>
     public int ScanIntervalMinutes { get; set; } = 15;
 
