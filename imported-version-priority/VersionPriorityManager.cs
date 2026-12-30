@@ -1,5 +1,5 @@
 using Jellyfin.Data.Enums;
-using Jellyfin.Database.Implementations.Entities;
+using User = Jellyfin.Database.Implementations.Entities.User;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
